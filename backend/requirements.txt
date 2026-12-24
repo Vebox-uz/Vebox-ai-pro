@@ -1,0 +1,23 @@
+# VeboxAI engine runtime dependencies (Python 3.11+ / 3.12)
+#
+# Version pins below are a VERIFIED-COMPATIBLE set (see docs/VERIFICATION.md):
+#  * gradio 5.50 requires starlette <1.0, but fastapi >=0.164 pulls starlette >=1.6
+#    which breaks Gradio's template rendering ("unhashable type: 'dict'").
+#    The fastapi/starlette pair is therefore pinned together.
+#  * gradio 5.x is incompatible with huggingface_hub >=1.0 in early releases;
+#    we stay on the 0.x line.
+fastapi>=0.115.2,<0.164
+starlette>=0.46,<1.0
+gradio>=5.49,<6
+uvicorn[standard]>=0.30,<1
+httpx>=0.27,<1
+python-multipart>=0.0.9
+# edge-tts >= 7.3.1 is REQUIRED: Sec-MS-GEC v2 token support (Oct 2026 endpoint
+# change). Earlier versions fail with handshake 403 — see docs/RESEARCH-2026.md §4.
+edge-tts>=7.3.1,<8
+# Neon PostgreSQL driver (optional at runtime: the engine falls back to the
+# in-memory store when DATABASE_URL is unset).
+asyncpg>=0.29,<1
+huggingface_hub>=0.33.5,<1
+# IANA timezone database for zoneinfo on slim/container images (time tool).
+tzdata>=2024.1
