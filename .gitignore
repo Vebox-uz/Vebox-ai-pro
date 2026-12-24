@@ -1,0 +1,39 @@
+# Environments
+.venv/
+venv/
+env/
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / frontend / worker
+node_modules/
+dist/
+build/
+.vite/
+*.tsbuildinfo
+
+# Cloudflare
+.wrangler/
+
+# Logs & coverage
+*.log
+npm-debug.log*
+coverage/
+htmlcov/
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Local secrets (never commit)
+secrets.*
+*.pem
