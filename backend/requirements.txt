@@ -19,5 +19,8 @@ edge-tts>=7.3.1,<8
 # in-memory store when DATABASE_URL is unset).
 asyncpg>=0.29,<1
 huggingface_hub>=0.33.5,<1
+# ZeroGPU runtime hook on HF Spaces (see app.py "@spaces.GPU stub"): HF's
+# ZeroGPU launcher requires the `spaces` package; harmless everywhere else.
+spaces
 # IANA timezone database for zoneinfo on slim/container images (time tool).
 tzdata>=2024.1
