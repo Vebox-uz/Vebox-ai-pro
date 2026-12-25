@@ -228,9 +228,9 @@ async def require_admin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Admin access denied.")
 
 
-def _friendly_rate_limit(user_id: str) -> None:
+def _friendly_rate_limit(user_id: str, cost: float = 1.0) -> None:
     try:
-        limiter.check(user_id)
+        limiter.check(user_id, cost)
     except RateLimitExceeded as exc:
         telemetry.rate_limit_events += 1
         raise HTTPException(

@@ -52,11 +52,13 @@ class Settings:
     openrouter_keys: tuple[str, ...] = ()
 
     # --- Model preferences (ordered fallback lists) ---------------------
+    # Order = failover order. Flash-Lite first: fastest, and on the free tier it
+    # allows ~500 requests/day per model vs ~20/day for the full Flash models.
     gemini_models: tuple[str, ...] = (
-        "gemini-3.8-flash",
-        "gemini-3.6-flash",
         "gemini-3.5-flash-lite",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.6-flash",
     )
     groq_models: tuple[str, ...] = (
         "openai/gpt-oss-120b",

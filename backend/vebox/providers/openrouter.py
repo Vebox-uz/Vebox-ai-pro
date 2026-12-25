@@ -18,7 +18,7 @@ BASE_URL = "https://openrouter.ai/api/v1"
 class OpenRouterProvider(BaseProvider):
     name = "openrouter"
 
-    def __init__(self, pool: KeyPool, timeout: float = 60.0) -> None:
+    def __init__(self, pool: KeyPool, timeout: float = 30.0) -> None:
         super().__init__(pool, timeout)
         # Identification headers recommended by OpenRouter for app attribution.
         self.extra_headers = {
