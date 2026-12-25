@@ -136,6 +136,22 @@ export function me(): Promise<User> {
 // ----------------------------------------------------------------------
 // Account (full CRUD)
 // ----------------------------------------------------------------------
+export interface UsageInfo {
+  used_today: number;
+  daily_limit: number;
+  remaining: number;
+  conversations: number;
+  messages_total: number;
+  feedback_up: number;
+  feedback_down: number;
+  member_since: number | null;
+  activity: { date: string; count: number }[];
+}
+
+export function myUsage(): Promise<UsageInfo> {
+  return request<UsageInfo>("/api/me/usage");
+}
+
 export function updateProfile(name: string): Promise<User> {
   return request<User>("/api/me", {
     method: "PATCH",

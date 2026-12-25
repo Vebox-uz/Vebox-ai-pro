@@ -1,8 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { User } from "../lib/api";
 import Markdown from "./Markdown";
 import MessageActions from "./MessageActions";
 import UserAvatar from "./UserAvatar";
+import ArtifactPreview from "./ArtifactPreview";
+import { extractArtifacts } from "../lib/artifacts";
 
 export interface ToolCall {
   name: string;
@@ -41,6 +43,8 @@ interface Props {
   onRegenerate: () => void;
   onRetry: (msg: ChatMessage) => void;
   onSpeak: (msg: ChatMessage) => void;
+  /** Open the side canvas panel for a message's artifacts. */
+  onOpenCanvas: (msg: ChatMessage) => void;
 }
 
 const SUGGESTIONS: { label: string; text: string }[] = [
@@ -97,7 +101,12 @@ export default function MessageList({
   onRegenerate,
   onRetry,
   onSpeak,
+  onOpenCanvas,
 }: Props) {
+  // Per-message live preview visibility. Streaming HTML answers open
+  // automatically — the user watches the canvas build in real time.
+  const [previews, setPreviews] = useState<Record<string, boolean>>({});
+  const autoOpened = useRef<Set<string>>(new Set());
   const endRef = useRef<HTMLDivElement>(null);
   const lastLenRef = useRef(0);
 
@@ -107,6 +116,23 @@ export default function MessageList({
     lastLenRef.current = messages.length;
     if (grew) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages]);
+
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+
+  // Auto-open the inline preview the moment a streaming answer starts
+  // producing a real HTML page (once per message; user can close it).
+  // NOTE: must stay above the early return — hooks order is sacred.
+  useEffect(() => {
+    for (const m of messages) {
+      if (m.role !== "assistant" || !m.content) continue;
+      if (autoOpened.current.has(m.id)) continue;
+      const a = extractArtifacts(m.content);
+      if (a.autoOpen && (m.streaming || m === lastAssistant)) {
+        autoOpened.current.add(m.id);
+        setPreviews((p) => ({ ...p, [m.id]: true }));
+      }
+    }
+  }, [messages, lastAssistant]);
 
   if (messages.length === 0) {
     const firstName = user?.name?.split(/\s+/)[0];
@@ -132,8 +158,6 @@ export default function MessageList({
       </div>
     );
   }
-
-  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
 
   return (
     <div className="chat-inner">
@@ -191,9 +215,15 @@ export default function MessageList({
               ) : isUser ? (
                 <div className="msg-content user-content">{m.content}</div>
               ) : (
-                <div className={`msg-content${m.streaming ? " streaming" : ""}`}>
-                  <Markdown text={m.content} />
-                </div>
+                <AssistantContent
+                  msg={m}
+                  previewOpen={!!previews[m.id]}
+                  onTogglePreview={() =>
+                    setPreviews((p) => ({ ...p, [m.id]: !p[m.id] }))
+                  }
+                  onRunCode={() => setPreviews((p) => ({ ...p, [m.id]: true }))}
+                  onOpenCanvas={() => onOpenCanvas(m)}
+                />
               )}
 
               {m.error && !m.streaming && (
@@ -225,5 +255,56 @@ export default function MessageList({
       })}
       <div ref={endRef} />
     </div>
+  );
+}
+
+
+/** Assistant answer body: markdown + inline live preview when code is runnable. */
+function AssistantContent({
+  msg,
+  previewOpen,
+  onTogglePreview,
+  onRunCode,
+  onOpenCanvas,
+}: {
+  msg: ChatMessage;
+  previewOpen: boolean;
+  onTogglePreview: () => void;
+  onRunCode: () => void;
+  onOpenCanvas: () => void;
+}) {
+  const artifacts = useMemo(() => extractArtifacts(msg.content), [msg.content]);
+
+  return (
+    <>
+      <div className={`msg-content${msg.streaming ? " streaming" : ""}`}>
+        <Markdown text={msg.content} onRunCode={onRunCode} />
+      </div>
+      {artifacts.previewable && (
+        <div className="preview-zone">
+          {!previewOpen ? (
+            <button className="preview-open-btn" onClick={onTogglePreview}>
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <path d="M6 4l14 8-14 8z" />
+              </svg>
+              {msg.streaming ? "Watch it run live" : "Live preview"}
+            </button>
+          ) : (
+            <>
+              <ArtifactPreview
+                artifacts={artifacts}
+                streaming={!!msg.streaming}
+                onOpenCanvas={onOpenCanvas}
+              />
+              {!msg.streaming && (
+                <button className="preview-hide-btn" onClick={onTogglePreview}>
+                  Hide preview
+                </button>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </>
   );
 }

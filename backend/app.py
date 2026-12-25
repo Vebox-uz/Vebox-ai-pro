@@ -224,8 +224,10 @@ async def _check_quota(user: UserRecord) -> None:
         raise HTTPException(
             status_code=429,
             detail=(
-                "You've reached today's message allowance — it resets at midnight. "
-                "Thanks for keeping VeboxAI snappy for everyone."
+                f"Daily limit reached — this demo allows "
+                f"{settings.user_daily_message_limit} messages per day per account. "
+                "Your allowance resets at midnight. Thanks for keeping VeboxAI "
+                "available for everyone."
             ),
             headers={"Retry-After": "3600"},
         )
@@ -349,6 +351,21 @@ def _user_public(user: UserRecord) -> dict[str, Any]:
         "role": user.role,
         "avatar": f"/api/avatars/{user.avatar}" if user.avatar else None,
         "created_at": user.created_at,
+    }
+
+
+@app.get("/api/me/usage")
+async def api_my_usage(user: UserRecord = Depends(current_user)) -> dict[str, Any]:
+    """Per-account dashboard data: daily allowance, stats and 7-day activity."""
+    used_today = await store.count_messages_today(user.id)
+    stats = await store.user_stats(user.id)
+    activity = await store.message_counts_by_day(user.id, days=7)
+    return {
+        "used_today": used_today,
+        "daily_limit": settings.user_daily_message_limit,
+        "remaining": max(0, settings.user_daily_message_limit - used_today),
+        "activity": activity,
+        **stats,
     }
 
 

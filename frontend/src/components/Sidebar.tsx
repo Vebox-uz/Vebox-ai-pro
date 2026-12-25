@@ -19,6 +19,7 @@ interface Props {
   onSignIn: () => void;
   onSignOut: () => void;
   onOpenSettings: () => void;
+  onOpenDashboard: () => void;
 }
 
 // ----------------------------------------------------------------------
@@ -50,6 +51,7 @@ export default function Sidebar({
   onSignIn,
   onSignOut,
   onOpenSettings,
+  onOpenDashboard,
 }: Props) {
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -205,6 +207,22 @@ export default function Sidebar({
                       <span>{user.email || "GitHub account"}</span>
                     </div>
                   </div>
+                  <button
+                    className="account-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenDashboard();
+                    }}
+                  >
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+                      <rect x="3" y="3" width="7" height="9" rx="1" />
+                      <rect x="14" y="3" width="7" height="5" rx="1" />
+                      <rect x="14" y="12" width="7" height="9" rx="1" />
+                      <rect x="3" y="16" width="7" height="5" rx="1" />
+                    </svg>
+                    Dashboard
+                  </button>
                   <button
                     className="account-menu-item"
                     role="menuitem"
