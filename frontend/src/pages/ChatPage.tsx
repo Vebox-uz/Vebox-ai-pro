@@ -8,6 +8,7 @@ import { LogoLockup } from "../components/Logo";
 import ThemeToggle from "../components/ThemeToggle";
 import UserAvatar from "../components/UserAvatar";
 import VoiceOrb from "../components/VoiceOrb";
+import VoiceConversation from "../components/VoiceConversation";
 import SeasonalEffect from "../components/SeasonalEffect";
 import ConfirmDialog from "../components/ConfirmDialog";
 import CanvasPanel from "../components/CanvasPanel";
@@ -51,6 +52,10 @@ export default function ChatPage() {
   const canvasMsgId = modal === "canvas" ? modalId : null;
   const pendingMsgDeleteId = modal === "delete-message" ? modalId : null;
   const pendingDeleteConvId = modal === "delete-chat" ? modalId : null;
+  const voiceOpen = modal === "voice";
+  // While a hands-free voice conversation is open, every reply is spoken.
+  const liveVoiceRef = useRef(false);
+  liveVoiceRef.current = voiceOpen;
 
   const [theme, setTheme] = useState(initialTheme());
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 760);
@@ -352,7 +357,8 @@ export default function ChatPage() {
       let received = "";
       let convId = activeId;
       const shouldSpeak =
-        voiceMode === "always" || (voiceMode === "voice" && fromVoiceRef.current);
+        voiceMode === "always" ||
+        (fromVoiceRef.current && (voiceMode === "voice" || liveVoiceRef.current));
 
       const patch = (fn: (m: ChatMessage) => ChatMessage) =>
         setMessages((ms) => ms.map((m) => (m.id === assistantId ? fn(m) : m)));
@@ -732,6 +738,20 @@ export default function ChatPage() {
               <path d="M12 2v20M4 6l16 12M20 6 4 18" />
             </svg>
           </button>
+          <button
+            className="icon-btn"
+            aria-label="Start voice conversation"
+            title="Voice conversation"
+            onClick={() => {
+              if (!user) navigate("/login");
+              else openModal("voice", "live");
+            }}
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
+              <path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3z" />
+              <path d="M19 10v1a7 7 0 0 1-14 0v-1M12 18v3" />
+            </svg>
+          </button>
           <ThemeToggle theme={theme} onToggle={handleToggleTheme} />
           {user ? (
             <button className="icon-btn avatar-btn" onClick={() => navigate("/settings")} title="Account settings" aria-label="Account settings">
@@ -803,6 +823,20 @@ export default function ChatPage() {
           artifacts={canvasArtifacts}
           streaming={!!canvasMsg.streaming}
           onClose={closeModal}
+        />
+      )}
+
+      {voiceOpen && user && (
+        <VoiceConversation
+          busy={busy}
+          speaking={orb === "speaking"}
+          onSend={(text) => send(text, true)}
+          onBargeIn={stopAudio}
+          onClose={() => {
+            stopAudio();
+            closeModal();
+          }}
+          onError={(message) => toast(message, true)}
         />
       )}
 
