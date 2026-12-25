@@ -76,7 +76,7 @@ class BaseProvider(abc.ABC):
     name: str = "base"
     requires_keys: bool = True
 
-    def __init__(self, pool: KeyPool, timeout: float = 60.0) -> None:
+    def __init__(self, pool: KeyPool, timeout: float = 30.0) -> None:
         self.pool = pool
         self.timeout = timeout
         self._client: httpx.AsyncClient | None = None
@@ -126,9 +126,9 @@ class BaseProvider(abc.ABC):
                 )
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 self.pool.report_failure(state.key, status=None, error=str(exc))
-                last_error = ProviderError(self.name, f"transport error: {exc}")
-                await asyncio.sleep(0.2)
-                continue
+                # Timeouts are model-level: retrying every key would multiply the
+                # wait (keys × timeout). Fail over to the next model instead.
+                raise ProviderError(self.name, f"transport error: {exc}") from exc
 
             elapsed_ms = (time.monotonic() - started) * 1000
             if resp.status_code < 400:
@@ -154,7 +154,10 @@ class BaseProvider(abc.ABC):
             )
             if not retryable:
                 raise last_error
-            # quota-like or 5xx → immediately try the next key
+            if not quota_like:
+                # 5xx = the model is busy, not this key: next model, no key rotation.
+                raise last_error
+            # quota-like (429) → immediately try the next key
             await asyncio.sleep(0.05)
 
         raise last_error or ProviderError(self.name, "no keys available", retryable=True)

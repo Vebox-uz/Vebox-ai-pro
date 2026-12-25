@@ -18,7 +18,7 @@ BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 class GeminiProvider(BaseProvider):
     name = "gemini"
 
-    def __init__(self, pool: KeyPool, timeout: float = 60.0) -> None:
+    def __init__(self, pool: KeyPool, timeout: float = 30.0) -> None:
         super().__init__(pool, timeout)
         self.chat_path_suffix = ""  # built per-call
 
