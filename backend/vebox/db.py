@@ -359,10 +359,28 @@ class PostgresStore(Store):
         if self._pool is None:
             import asyncpg  # noqa: PLC0415 — optional dependency
 
-            self._pool = await asyncpg.create_pool(
+            pool = await asyncpg.create_pool(
                 dsn=self.dsn, min_size=1, max_size=5, command_timeout=20
             )
+            await self._apply_schema(pool)
+            self._pool = pool
         return self._pool
+
+    async def _apply_schema(self, pool: Any) -> None:
+        """Create/upgrade tables from the bundled schema (idempotent).
+
+        Runs once per process on first connect, so a fresh Neon database
+        works without a manual SQL step. Every statement in schema.sql is
+        ``IF NOT EXISTS`` / ``ADD COLUMN IF NOT EXISTS``, so re-running is safe.
+        """
+        from pathlib import Path  # noqa: PLC0415
+
+        sql = (Path(__file__).with_name("schema.sql")).read_text(encoding="utf-8")
+        async with pool.acquire() as conn:
+            # No bind args -> asyncpg uses the simple protocol, which accepts
+            # multiple statements in one call.
+            await conn.execute(sql)
+        log.info("postgres schema ensured")
 
     async def _execute(self, sql: str, *args: Any) -> str:
         pool = await self._conn()
