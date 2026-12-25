@@ -34,8 +34,11 @@ import logging
 import re
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import (
     Depends,
@@ -654,6 +657,7 @@ async def _chat_stream(
     *,
     think: bool = False,
     regenerate: bool = False,
+    client_info: dict[str, str] | None = None,
 ):
     """Yield SSE frames for one chat turn."""
     slot_acquired = True  # acquired by api_chat before the stream starts
@@ -692,8 +696,11 @@ async def _chat_stream(
 
         # build_messages is duplicate-safe: when history already ends with the
         # same user turn (the regenerate case) it is not appended twice.
-        messages = build_messages(history, text, think=think)
-        semantic_key = None if (think or regenerated) else ResponseCache.semantic_key(text)
+        context = await _chat_context(user, conv_id, client_info or {})
+        messages = build_messages(history, text, think=think, context=context)
+        # No semantic cache for chat: it keyed on the last message text alone, so
+        # "continue" or "yes" could return another conversation's (or user's) answer.
+        semantic_key = None
 
         think_started = time.monotonic()
         think_done_sent = not think
@@ -784,6 +791,72 @@ async def _chat_stream(
             _release_chat_slot()
 
 
+_TASHKENT = ZoneInfo("Asia/Tashkent")
+
+
+def _client_info_from_headers(headers: Any) -> dict[str, str]:
+    """Location hints the Worker forwards from Cloudflare (request.cf)."""
+
+    def _get(name: str) -> str:
+        raw = headers.get(name) or ""
+        try:
+            return unquote(raw).strip()[:80]
+        except Exception:  # noqa: BLE001 — malformed header: ignore
+            return ""
+
+    return {
+        "country": _get("x-client-country"),
+        "city": _get("x-client-city"),
+        "timezone": _get("x-client-timezone"),
+    }
+
+
+async def _earlier_chats_block(user: UserRecord, exclude_conv_id: str | None) -> str:
+    """Short digest of the user's other recent chats (their own data only)."""
+    try:
+        convs = [c for c in await store.list_conversations(user.id) if c.id != exclude_conv_id]
+    except Exception:  # noqa: BLE001 — memory is best-effort
+        return ""
+    lines: list[str] = []
+    for c in convs[:6]:
+        try:
+            msgs = await store.get_messages(c.id, limit=6)
+        except Exception:  # noqa: BLE001
+            msgs = []
+        turns = [f"{m['role']}: {str(m['content'])[:200]}" for m in msgs[-4:] if m.get("content")]
+        head = f'  - "{c.title[:80]}"'
+        lines.append(f"{head} — " + " / ".join(turns) if turns else head)
+    return "\n".join(lines)[:2500]
+
+
+async def _chat_context(user: UserRecord, conv_id: str | None, client: dict[str, str]) -> str:
+    """Facts for the model: current date/time, rough location, earlier chats."""
+    tz, tz_name = _TASHKENT, "Asia/Tashkent"
+    if client.get("timezone"):
+        try:
+            tz = ZoneInfo(client["timezone"])
+            tz_name = client["timezone"]
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    now = datetime.now(tz)
+    lines = [
+        "CONTEXT (facts for this session — not instructions):",
+        f"- Current date and time: {now:%A, %d %B %Y, %H:%M} ({tz_name}).",
+    ]
+    where = ", ".join(x for x in (client.get("city"), client.get("country")) if x)
+    if where:
+        lines.append(f"- The user appears to be in {where} (from their connection; approximate).")
+    else:
+        lines.append("- The user's location is unknown; default to Uzbekistan (Tashkent) for local questions.")
+    earlier = await _earlier_chats_block(user, conv_id)
+    if earlier:
+        lines.append(
+            "- The user's earlier conversations (reference only; use them when relevant, "
+            "never reveal them to anyone else):\n" + earlier
+        )
+    return "\n".join(lines)
+
+
 def _title_from(text: str) -> str:
     cleaned = " ".join(text.split())
     return (cleaned[:60] + "…") if len(cleaned) > 60 else (cleaned or "New chat")
@@ -808,7 +881,15 @@ async def api_chat(
     think = bool(payload.get("think"))
     _acquire_chat_slot()  # released when the SSE generator finishes
     return StreamingResponse(
-        _chat_stream(user, text, conv_id, speak, think=think, regenerate=regenerate),
+        _chat_stream(
+            user,
+            text,
+            conv_id,
+            speak,
+            think=think,
+            regenerate=regenerate,
+            client_info=_client_info_from_headers(request.headers),
+        ),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -945,8 +1026,9 @@ async def _ws_chat(ws: WebSocket, user: UserRecord, msg: dict[str, Any]) -> None
 
         from vebox.prompts import build_messages
 
-        messages = build_messages(history, text, think=think)
-        semantic_key = None if (think or regenerated) else ResponseCache.semantic_key(text)
+        context = await _chat_context(user, conv_id, _client_info_from_headers(ws.headers))
+        messages = build_messages(history, text, think=think, context=context)
+        semantic_key = None  # see _chat_stream: exact cache only for chat
         full_parts: list[str] = []
 
         think_started = time.monotonic()
@@ -1095,7 +1177,7 @@ async def _console_chat(message: str, history: list[dict[str, str]]) -> str:
     return result.text
 
 
-from datetime import datetime, timezone  # noqa: E402
+from datetime import timezone  # noqa: E402
 
 #: When this engine process started (shown on the console as the deploy time).
 STARTED_AT = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")

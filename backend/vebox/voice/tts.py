@@ -26,6 +26,38 @@ from ..telemetry import Telemetry
 
 log = logging.getLogger("vebox.voice.tts")
 
+# Neural voices per language. The English voice reading Uzbek sounds robotic,
+# so the voice follows the text. Uzbek (Madina) is the default for Uzbek text.
+VOICE_UZ = "uz-UZ-MadinaNeural"
+VOICE_RU = "ru-RU-SvetlanaNeural"
+VOICE_EN = "en-US-AriaNeural"
+
+_UZ_LATIN_MARKERS = ("o‘", "g‘", "oʻ", "gʻ", "o'", "g'")
+# Words that are distinctly Uzbek (none of them is a common English word).
+_UZ_WORDS = {
+    "salom", "assalomu", "alaykum", "rahmat", "bilan", "emas", "qanday", "nima",
+    "uchun", "yordam", "olaman", "qalaysiz", "siz", "kerak", "bo'ladi", "qiling",
+    "qilish", "yo'q", "bormi", "qilaman", "bugun", "ertaga",
+}
+_UZ_CYRILLIC = set("\u045e\u049b\u0493\u04b3")  # ў қ ғ ҳ
+
+
+def pick_voice(text: str) -> str:
+    """Choose a neural voice from the text's script and common Uzbek markers."""
+    lowered = text.lower()
+    letters = [c for c in lowered if c.isalpha()]
+    if not letters:
+        return VOICE_EN
+    cyrillic = sum(1 for c in letters if "\u0400" <= c <= "\u04ff")
+    if cyrillic / len(letters) > 0.5:
+        if any(c in _UZ_CYRILLIC for c in lowered):
+            return VOICE_UZ
+        return VOICE_RU
+    words = set(re.findall(r"[a-z'\u2018\u2019\u02bb]+", lowered))
+    if any(m in lowered for m in _UZ_LATIN_MARKERS) or words & _UZ_WORDS:
+        return VOICE_UZ
+    return VOICE_EN
+
 _SENTENCE_RE = re.compile(r"(?<=[.!?…])\s+|\n+")
 
 
@@ -94,7 +126,7 @@ class TextToSpeech:
 
     async def synthesize(self, text: str, voice: str | None = None) -> bytes | None:
         """Synthesize ``text`` to MP3 bytes; return ``None`` on failure (graceful)."""
-        voice = voice or self.settings.tts_voice
+        voice = voice or self.settings.tts_voice or pick_voice(text)
         chunks = chunk_sentences(text, self.settings.tts_max_chunk_chars)
         if not chunks:
             return None

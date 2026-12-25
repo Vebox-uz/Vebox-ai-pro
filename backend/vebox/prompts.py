@@ -27,6 +27,16 @@ VOICE_RULES = (
     "your delivery; avoid robotic lists when speaking."
 )
 
+LANGUAGE_RULES = (
+    "LANGUAGE: Reply in the language the user writes in. For Uzbek, write natural, "
+    "fluent Uzbek in Latin script unless the user writes in Cyrillic. Write like a "
+    "native speaker, not a word-for-word translation. Keep code, product names and "
+    "English technical terms as they are. If a request is ambiguous, ask one short "
+    "clarifying question instead of guessing. Stay on the user's current topic and "
+    "use the earlier turns of this conversation: when the user says things like "
+    "'continue', 'yes', 'that one' or 'why', they refer to the most recent context."
+)
+
 TOOL_RULES = (
     "TOOLS: You have four voice-safe tools: websearch (fresh facts from the web), "
     "time (current time/date in a timezone), math (arithmetic), and units "
@@ -67,12 +77,16 @@ DEEP_THINK = (
 )
 
 SYSTEM_PROMPT = "\n\n".join(
-    [IDENTITY, VOICE_RULES, TOOL_RULES, INJECTION_DEFENCE, BEHAVIOUR]
+    [IDENTITY, LANGUAGE_RULES, VOICE_RULES, TOOL_RULES, INJECTION_DEFENCE, BEHAVIOUR]
 )
 
 
 def build_messages(
-    history: list[dict[str, str]], latest_user_text: str, *, think: bool = False
+    history: list[dict[str, str]],
+    latest_user_text: str,
+    *,
+    think: bool = False,
+    context: str = "",
 ) -> list[dict[str, str]]:
     """Assemble the final message list: system + bounded history + latest user turn.
 
@@ -80,6 +94,8 @@ def build_messages(
     "Think deeper" toggle) — same model, more deliberate reasoning.
     """
     system = f"{SYSTEM_PROMPT}\n\n{DEEP_THINK}" if think else SYSTEM_PROMPT
+    if context:
+        system = f"{system}\n\n{context}"
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for turn in history:
         if turn.get("role") in {"user", "assistant"} and turn.get("content"):
