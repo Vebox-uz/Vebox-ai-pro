@@ -4,6 +4,7 @@ import httpx
 
 from vebox.tools.registry import ToolError, tool
 
+
 @tool(
     name="get_crypto_price",
     description="Get the current price of a cryptocurrency in USD.",
@@ -30,7 +31,7 @@ async def get_crypto_price(coin: str) -> str:
         "ton": "the-open-network",
     }
     coin_id = mapping.get(coin, coin)
-    
+
     async with httpx.AsyncClient(timeout=5.0) as client:
         try:
             resp = await client.get(
@@ -41,7 +42,7 @@ async def get_crypto_price(coin: str) -> str:
             data = resp.json()
             if not data or coin_id not in data:
                 return f"Could not find price for cryptocurrency: {coin}"
-            
+
             price = data[coin_id].get("usd")
             change = data[coin_id].get("usd_24h_change", 0)
             dir_str = "up" if change >= 0 else "down"

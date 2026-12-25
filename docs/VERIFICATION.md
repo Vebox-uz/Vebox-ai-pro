@@ -82,7 +82,7 @@ docker stats --no-stream                        # steady RSS after 1k messages
 
 ## 6. PWA installability
 
-1. `npm run build && npx wrangler pages deploy dist`.
+1. `cd frontend && npm run deploy` (build + `wrangler deploy`; creates the Worker that serves the SPA and proxies the engine).
 2. Chrome DevTools → Application → Manifest: no errors, icons 192/512/maskable
    resolve, `display: standalone`.
 3. Service worker reaches **activated**; Lighthouse PWA checks pass

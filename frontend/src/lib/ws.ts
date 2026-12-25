@@ -5,6 +5,7 @@
  */
 
 import { getToken } from "./api";
+import type { ChatDonePayload } from "./api";
 
 export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 
@@ -13,8 +14,15 @@ export interface WsCallbacks {
   onDelta: (text: string) => void;
   onToolCall?: (name: string, args: Record<string, any>) => void;
   onToolResult?: (name: string, result: string) => void;
-  onDone: (payload: { conversation_id: string; full_text: string; audio_b64?: string }) => void;
+  onThinking?: (status: "start" | "done", seconds?: number) => void;
+  onDone: (payload: ChatDonePayload) => void;
   onError: (message: string) => void;
+}
+
+export interface WsChatOptions {
+  speak?: boolean;
+  think?: boolean;
+  regenerate?: boolean;
 }
 
 function wsUrl(): string {
@@ -26,6 +34,8 @@ export class VoiceSocket {
   private socket: WebSocket | null = null;
   private queue: string[] = [];
   private opened = false;
+  /** Bumped to invalidate in-flight handlers when the user presses "stop". */
+  private generation = 0;
 
   async connect(timeoutMs = 4000): Promise<boolean> {
     if (this.opened && this.socket?.readyState === WebSocket.OPEN) return true;
@@ -78,12 +88,19 @@ export class VoiceSocket {
     });
   }
 
-  async chat(text: string, conversationId: string | null, speak: boolean, cb: WsCallbacks): Promise<void> {
+  async chat(
+    text: string,
+    conversationId: string | null,
+    options: WsChatOptions,
+    cb: WsCallbacks,
+  ): Promise<void> {
     const frame = JSON.stringify({
       type: "chat",
       text,
       conversation_id: conversationId,
-      speak,
+      speak: !!options.speak,
+      think: !!options.think,
+      regenerate: !!options.regenerate,
     });
 
     const ok = await this.connect();
@@ -94,6 +111,8 @@ export class VoiceSocket {
       throw new Error("ws-unavailable");
     }
 
+    const myGeneration = ++this.generation;
+
     return new Promise((resolve) => {
       const socket = this.socket!;
       const handler = (event: MessageEvent) => {
@@ -103,27 +122,33 @@ export class VoiceSocket {
         } catch {
           return;
         }
+        // The user pressed "stop" — silently drain the rest of this answer.
+        const stale = myGeneration !== this.generation;
         switch (msg.type) {
           case "start":
-            cb.onStart?.(String(msg.conversation_id));
+            if (!stale) cb.onStart?.(String(msg.conversation_id));
             break;
           case "delta":
-            cb.onDelta(String(msg.text));
+            if (!stale) cb.onDelta(String(msg.text));
             break;
           case "tool_call":
-            cb.onToolCall?.(String(msg.name), msg.args as Record<string, any>);
+            if (!stale) cb.onToolCall?.(String(msg.name), msg.args as Record<string, any>);
             break;
           case "tool_result":
-            cb.onToolResult?.(String(msg.name), String(msg.result));
+            if (!stale) cb.onToolResult?.(String(msg.name), String(msg.result));
+            break;
+          case "thinking":
+            if (!stale)
+              cb.onThinking?.(msg.status as "start" | "done", msg.seconds as number | undefined);
             break;
           case "done":
             socket.removeEventListener("message", handler);
-            cb.onDone(msg as never);
+            if (!stale) cb.onDone(msg as never);
             resolve();
             break;
           case "error":
             socket.removeEventListener("message", handler);
-            cb.onError(String(msg.message));
+            if (!stale) cb.onError(String(msg.message));
             resolve();
             break;
         }
@@ -131,6 +156,11 @@ export class VoiceSocket {
       socket.addEventListener("message", handler);
       socket.send(frame);
     });
+  }
+
+  /** Ignore everything still arriving for the current answer (stop button). */
+  cancelCurrent(): void {
+    this.generation += 1;
   }
 
   close(): void {

@@ -10,12 +10,11 @@ const LABELS: Record<OrbMode, string> = {
 };
 
 export default function VoiceOrb({ mode, size = 68 }: { mode: OrbMode; size?: number }) {
-  const animClass = mode === "idle" ? "idle" : mode === "listening" ? "listening" : "speaking";
   return (
     <div className="orb-wrap" role="status" aria-live="polite">
       <div
-        className={`orb ${animClass}`}
-        style={{ width: size, height: size, animationName: mode === "thinking" ? "breathe" : undefined }}
+        className={`orb ${mode}`}
+        style={{ width: size, height: size }}
         aria-hidden="true"
       />
       <span className="orb-label">{LABELS[mode]}</span>

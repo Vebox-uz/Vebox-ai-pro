@@ -1,4 +1,12 @@
-# VeboxAI Edge Proxy (Cloudflare Worker)
+# VeboxAI Edge Proxy (Cloudflare Worker) — legacy standalone
+
+> **Recommended path:** the unified deployment in `frontend/` — one
+> `wrangler deploy` (`cd frontend && npm install && npm run deploy`) creates a
+> single Worker that serves the SPA **and** proxies the engine. No dashboard
+> setup, no GitHub Actions. See `frontend/wrangler.toml` and `docs/SETUP.md` §3+4.
+>
+> This folder keeps a separate, API-only Worker (typechecked + unit-tested in
+> CI). Deploy it manually only if you want the proxy decoupled from the client.
 
 A deliberately **thin** reverse proxy in front of the VeboxAI inference engine.
 
@@ -25,14 +33,14 @@ npm install
 npm run typecheck   # tsc --noEmit
 npm test            # unit tests for the pure proxy helpers
 npm run dev         # wrangler dev (local)
-npm run deploy      # wrangler deploy (needs CLOUDFLARE_API_TOKEN)
+npm run deploy      # wrangler deploy (run `npx wrangler login` once; manual, no CI)
 ```
 
 ## Environment variables
 
 | Name | Required | Example |
 |---|---|---|
-| `BACKEND_ORIGIN` | yes | `https://your-space.hf.space` |
+| `BACKEND_ORIGIN` | yes | `https://ahmadjon09-vebox-ai-demo.hf.space` (already set in `wrangler.toml`) |
 | `ALLOWED_ORIGINS` | no | `https://ai.vebox.uz,https://vebox.uz` |
 | `RATE_LIMIT_PER_MIN` | no | `60` |
 

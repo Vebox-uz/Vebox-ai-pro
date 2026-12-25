@@ -8,10 +8,15 @@ Endpoints
 Public (via Cloudflare Worker proxy):
   GET  /health, /ready           zero-compute liveness probes
   POST /api/auth/{register,login,github}
-  GET  /api/me
-  GET|POST /api/conversations, GET|DELETE /api/conversations/{id}
+  GET|PATCH|DELETE /api/me       account read / rename / delete
+  POST /api/me/password          change password
+  POST|DELETE /api/me/avatar     upload / remove avatar image
+  GET  /api/avatars/{file}       public avatar serving
+  GET|POST /api/conversations, PATCH|DELETE /api/conversations/{id}
   GET  /api/conversations/{id}/messages
-  POST /api/chat                 SSE streaming chat (tools + failover)
+  POST /api/messages/{id}/feedback   like / dislike (or clear) a reply
+  DELETE /api/messages/{id}      delete a single message
+  POST /api/chat                 SSE streaming chat (tools + failover + think + regenerate)
   POST /api/stt                  audio → text (Whisper)
   POST /api/tts                  text → MP3 (Microsoft Neural)
   WS   /ws                       real-time voice loop
@@ -26,7 +31,10 @@ import asyncio
 import hmac
 import json
 import logging
+import re
+import time
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any
 
 from fastapi import (
@@ -69,7 +77,7 @@ telemetry = Telemetry()
 cache = ResponseCache(settings.cache_max_entries, settings.cache_ttl_seconds)
 memory = UserMemory(settings.memory_max_users, settings.memory_max_turns)
 limiter = SoftRateLimiter(settings.rate_limit_capacity, settings.rate_limit_refill_per_sec)
-store = make_store(settings.database_url)
+store = make_store(settings.database_url, data_dir=settings.data_dir)
 writer = BatchWriter(store)
 auth = AuthService(
     store=store,
@@ -141,8 +149,10 @@ async def lifespan(app: FastAPI):
 
     discovery = asyncio.create_task(discovery_loop())
     log.info(
-        "VeboxAI engine started — keys: gemini=%s groq=%s openrouter=%s",
+        "VeboxAI engine started — keys: gemini=%s groq=%s openrouter=%s · "
+        "storage: %s (persistent=%s, dir=%s)",
         len(settings.gemini_keys), len(settings.groq_keys), len(settings.openrouter_keys),
+        store.backend_name, store.persistent, settings.data_dir,
     )
     try:
         yield
@@ -160,7 +170,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=list(settings.cors_origins),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "X-Admin-Token"],
 )
 
@@ -226,11 +236,46 @@ def _sse(event: str, data: dict[str, Any]) -> str:
 
 
 # ----------------------------------------------------------------------
+# Load shedding — honest "server busy" instead of a hanging request
+# ----------------------------------------------------------------------
+LOAD_SHED_DETAIL = (
+    "VeboxAI is under heavy load right now — a lot of people are chatting at "
+    "once. Please try again in a moment."
+)
+
+
+def _acquire_chat_slot() -> None:
+    """Reserve one generation slot or politely reject with a friendly 503."""
+    if telemetry.inflight_chats >= settings.max_concurrent_chats:
+        telemetry.load_shed_events += 1
+        raise HTTPException(
+            status_code=503,
+            detail=LOAD_SHED_DETAIL,
+            headers={"Retry-After": "15"},
+        )
+    telemetry.inflight_chats += 1
+
+
+def _release_chat_slot() -> None:
+    telemetry.inflight_chats = max(0, telemetry.inflight_chats - 1)
+
+
+# ----------------------------------------------------------------------
 # Health (zero heavy compute)
 # ----------------------------------------------------------------------
 @app.get("/health")
-async def health() -> dict[str, str]:
-    return {"status": "ok", "service": "veboxai-engine"}
+async def health() -> dict[str, Any]:
+    from vebox.storage import storage_info  # noqa: PLC0415
+
+    return {
+        "status": "ok",
+        "service": "veboxai-engine",
+        "storage": {
+            "backend": store.backend_name,
+            "persistent": store.persistent,
+            **storage_info(settings.data_dir),
+        },
+    }
 
 
 @app.get("/ready")
@@ -249,6 +294,9 @@ async def ready() -> dict[str, Any]:
         "keys_available": pools,
         "cache_entries": len(cache.exact._store),
         "memory_users": len(memory._users),
+        "storage_backend": store.backend_name,
+        "storage_persistent": store.persistent,
+        "data_dir": settings.data_dir,
     }
 
 
@@ -299,7 +347,158 @@ def _user_public(user: UserRecord) -> dict[str, Any]:
         "email": user.email,
         "name": user.display_name,
         "role": user.role,
+        "avatar": f"/api/avatars/{user.avatar}" if user.avatar else None,
+        "created_at": user.created_at,
     }
+
+
+# ----------------------------------------------------------------------
+# Account management — full CRUD on the signed-in user
+# ----------------------------------------------------------------------
+AVATAR_MAX_BYTES = 600_000
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,120}$")
+_AVATAR_TYPES = (
+    (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
+    (b"\xff\xd8\xff", "jpg", "image/jpeg"),
+    (b"RIFF", "webp", "image/webp"),  # RIFF….WEBP checked below
+    (b"GIF8", "gif", "image/gif"),
+)
+
+
+def _avatar_dir() -> Path:
+    d = Path(settings.data_dir) / "avatars"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _sniff_image(data: bytes) -> tuple[str, str] | None:
+    """Return (ext, media_type) for a supported image payload, else None."""
+    for magic, ext, media in _AVATAR_TYPES:
+        if data.startswith(magic):
+            if ext == "webp" and data[8:12] != b"WEBP":
+                continue
+            return ext, media
+    return None
+
+
+def _delete_avatar_files(user_id: str) -> None:
+    try:
+        for f in _avatar_dir().glob(f"{user_id}-*"):
+            f.unlink(missing_ok=True)
+    except OSError:  # pragma: no cover — best effort cleanup
+        pass
+
+
+@app.patch("/api/me")
+async def api_update_me(
+    payload: dict[str, Any], user: UserRecord = Depends(current_user)
+) -> dict[str, Any]:
+    """Update the signed-in user's profile (display name)."""
+    name = str(payload.get("name") or "").strip()
+    if not name or len(name) < 2:
+        raise HTTPException(status_code=400, detail="Name must be at least 2 characters.")
+    if len(name) > 60:
+        raise HTTPException(status_code=400, detail="Name must be 60 characters or fewer.")
+    updated = await store.update_user(user.id, display_name=name)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return _user_public(updated)
+
+
+@app.post("/api/me/password")
+async def api_change_password(
+    payload: dict[str, Any], user: UserRecord = Depends(current_user)
+) -> dict[str, bool]:
+    """Change the account password (requires the current one when set)."""
+    from vebox.auth import hash_password, verify_password
+
+    new_password = str(payload.get("new_password") or "")
+    if len(new_password) < 8:
+        raise HTTPException(status_code=400, detail="New password must be at least 8 characters.")
+    if user.password_hash:
+        current = str(payload.get("current_password") or "")
+        if not verify_password(current, user.password_hash):
+            raise HTTPException(status_code=400, detail="Current password is incorrect.")
+    await store.update_user(user.id, password_hash=hash_password(new_password))
+    return {"changed": True}
+
+
+@app.post("/api/me/avatar")
+async def api_upload_avatar(
+    file: UploadFile = File(...), user: UserRecord = Depends(current_user)
+) -> dict[str, Any]:
+    """Upload a new avatar image (PNG/JPEG/WebP/GIF, ≤600 KB, stored on the bucket)."""
+    data = await file.read()
+    if len(data) > AVATAR_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Image is too large — keep it under 600 KB.")
+    sniffed = _sniff_image(data)
+    if sniffed is None:
+        raise HTTPException(
+            status_code=400, detail="Unsupported image — use PNG, JPEG, WebP or GIF."
+        )
+    ext, _media = sniffed
+    _delete_avatar_files(user.id)  # one avatar per user
+    filename = f"{user.id}-{int(time.time())}.{ext}"
+    try:
+        (_avatar_dir() / filename).write_bytes(data)
+    except OSError as exc:
+        log.warning("avatar write failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Couldn't save your photo — please try again.") from exc
+    updated = await store.update_user(user.id, avatar=filename)
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return _user_public(updated)
+
+
+@app.delete("/api/me/avatar")
+async def api_delete_avatar(user: UserRecord = Depends(current_user)) -> dict[str, Any]:
+    _delete_avatar_files(user.id)
+    updated = await store.update_user(user.id, avatar="")
+    if updated is None:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return _user_public(updated)
+
+
+@app.get("/api/avatars/{filename}")
+async def api_serve_avatar(filename: str) -> Response:
+    """Public avatar serving — file names are opaque and versioned."""
+    if not _SAFE_FILENAME_RE.match(filename) or ".." in filename:
+        raise HTTPException(status_code=404, detail="Not found.")
+    path = Path(settings.data_dir) / "avatars" / filename
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Not found.")
+    media = {
+        "png": "image/png", "jpg": "image/jpeg", "webp": "image/webp", "gif": "image/gif",
+    }.get(filename.rsplit(".", 1)[-1].lower(), "application/octet-stream")
+    return Response(
+        content=path.read_bytes(),
+        media_type=media,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@app.delete("/api/me")
+async def api_delete_me(
+    payload: dict[str, Any], user: UserRecord = Depends(current_user)
+) -> dict[str, bool]:
+    """Permanently delete the account with everything in it."""
+    from vebox.auth import verify_password
+
+    if user.password_hash:
+        password = str(payload.get("password") or "")
+        if not verify_password(password, user.password_hash):
+            raise HTTPException(status_code=400, detail="Password is incorrect.")
+    elif str(payload.get("confirm") or "").strip().upper() != "DELETE":
+        raise HTTPException(status_code=400, detail='Type "DELETE" to confirm.')
+
+    convs = await store.list_conversations(user.id)
+    for conv in convs:
+        memory.drop(f"{user.id}:{conv.id}")
+    _delete_avatar_files(user.id)
+    deleted = await store.delete_user(user.id)
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Account not found.")
+    return {"deleted": True}
 
 
 # ----------------------------------------------------------------------
@@ -327,11 +526,24 @@ async def create_conversation(
 @app.get("/api/conversations/{conv_id}/messages")
 async def conversation_messages(
     conv_id: str, user: UserRecord = Depends(current_user)
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     conv = await store.get_conversation(conv_id)
     if conv is None or conv.user_id != user.id:
         raise HTTPException(status_code=404, detail="Conversation not found.")
     return await store.get_messages(conv_id, limit=100)
+
+
+@app.patch("/api/conversations/{conv_id}")
+async def rename_conversation(
+    conv_id: str, payload: dict[str, Any], user: UserRecord = Depends(current_user)
+) -> dict[str, Any]:
+    title = " ".join(str(payload.get("title") or "").split())[:80]
+    if not title:
+        raise HTTPException(status_code=400, detail="Title can't be empty.")
+    ok = await store.rename_conversation(conv_id, user.id, title)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Conversation not found.")
+    return {"id": conv_id, "title": title}
 
 
 @app.delete("/api/conversations/{conv_id}")
@@ -346,81 +558,190 @@ async def delete_conversation(
 
 
 # ----------------------------------------------------------------------
+# Per-message actions — feedback (like/dislike) and deletion
+# ----------------------------------------------------------------------
+@app.post("/api/messages/{message_id}/feedback")
+async def message_feedback(
+    message_id: str, payload: dict[str, Any], user: UserRecord = Depends(current_user)
+) -> dict[str, Any]:
+    value = payload.get("value")
+    if value not in ("up", "down", None):
+        raise HTTPException(status_code=400, detail='Feedback must be "up", "down" or null.')
+    ok = await store.set_message_feedback(message_id, user.id, value)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"id": message_id, "value": value}
+
+
+@app.delete("/api/messages/{message_id}")
+async def delete_message(
+    message_id: str, user: UserRecord = Depends(current_user)
+) -> dict[str, bool]:
+    ok = await store.delete_message(message_id, user.id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Message not found.")
+    return {"deleted": True}
+
+
+# ----------------------------------------------------------------------
 # Chat (SSE)
 # ----------------------------------------------------------------------
-async def _chat_stream(user: UserRecord, text: str, conv_id: str | None, speak: bool):
-    """Yield SSE frames for one chat turn."""
-    yield _sse("start", {"conversation_id": conv_id or ""})
+async def _prepare_regenerate(
+    user: UserRecord, conv_id: str, mem_key: str
+) -> str | None:
+    """Drop the trailing assistant reply so the last user turn can be re-answered.
 
-    if conv_id is None:
-        conv = await store.create_conversation(user.id, _title_from(text))
-        conv_id = conv.id
-    else:
-        conv = await store.get_conversation(conv_id)
-        if conv is None or conv.user_id != user.id:
-            yield _sse("error", {"message": "Conversation not found."})
+    Returns the user text to answer, or None when there is nothing to redo.
+    """
+    msgs = await store.get_messages(conv_id, limit=100)
+    # Delete trailing assistant messages (failed or unwanted answers).
+    while msgs and msgs[-1]["role"] == "assistant":
+        msg_id = msgs[-1].get("id")
+        if msg_id:
+            await store.delete_message(msg_id, user.id)
+        msgs.pop()
+    if not msgs or msgs[-1]["role"] != "user":
+        return None
+    memory.drop(mem_key)  # rebuild history from the store below
+    return str(msgs[-1]["content"])
+
+
+async def _chat_stream(
+    user: UserRecord,
+    text: str,
+    conv_id: str | None,
+    speak: bool,
+    *,
+    think: bool = False,
+    regenerate: bool = False,
+):
+    """Yield SSE frames for one chat turn."""
+    slot_acquired = True  # acquired by api_chat before the stream starts
+    try:
+        yield _sse("start", {"conversation_id": conv_id or "", "think": think})
+
+        if conv_id is None:
+            if regenerate:
+                yield _sse("error", {"message": "Nothing to regenerate yet."})
+                return
+            conv = await store.create_conversation(user.id, _title_from(text))
+            conv_id = conv.id
+        else:
+            conv = await store.get_conversation(conv_id)
+            if conv is None or conv.user_id != user.id:
+                yield _sse("error", {"message": "Conversation not found."})
+                return
+
+        mem_key = f"{user.id}:{conv_id}"
+        regenerated = False
+        if regenerate:
+            redo_text = await _prepare_regenerate(user, conv_id, mem_key)
+            if redo_text is None:
+                yield _sse("error", {"message": "Nothing to regenerate yet."})
+                return
+            text = redo_text
+            regenerated = True
+
+        history = memory.get(mem_key)
+        if not history:
+            history = await store.get_messages(conv_id, limit=settings.memory_max_turns * 2)
+            for h in history:
+                memory.append(mem_key, h["role"], h["content"])
+
+        from vebox.prompts import build_messages
+
+        # build_messages is duplicate-safe: when history already ends with the
+        # same user turn (the regenerate case) it is not appended twice.
+        messages = build_messages(history, text, think=think)
+        semantic_key = None if (think or regenerated) else ResponseCache.semantic_key(text)
+
+        think_started = time.monotonic()
+        think_done_sent = not think
+        if think:
+            yield _sse("thinking", {"status": "start"})
+
+        full_parts: list[str] = []
+
+        def _thinking_done() -> str:
+            return _sse(
+                "thinking",
+                {"status": "done", "seconds": round(time.monotonic() - think_started, 1)},
+            )
+
+        try:
+            # Check if we should run the demo script (when no keys are configured)
+            has_keys = any(len(p.pool.keys) > 0 for p in router.providers)
+
+            if not has_keys:
+                from demo_agent import demo_stream
+                async for item in demo_stream():
+                    if not think_done_sent:
+                        think_done_sent = True
+                        yield _thinking_done()
+                    if isinstance(item, dict):
+                        yield _sse(item["type"], item)
+                    else:
+                        full_parts.append(item)
+                        yield _sse("delta", {"text": item})
+            else:
+                async for item in agent.stream(messages, semantic_key=semantic_key):
+                    if not think_done_sent:
+                        think_done_sent = True
+                        yield _thinking_done()
+                    if isinstance(item, dict):
+                        yield _sse(item["type"], item)
+                    else:
+                        full_parts.append(item)
+                        yield _sse("delta", {"text": item})
+        except Exception:  # noqa: BLE001 — never leak internals
+            log.exception("chat stream failed")
+            yield _sse(
+                "error",
+                {
+                    "message": (
+                        "The servers are under pressure right now — many people are "
+                        "chatting. Please try again in a moment."
+                    )
+                },
+            )
             return
 
-    mem_key = f"{user.id}:{conv_id}"
-    history = memory.get(mem_key)
-    if not history:
-        history = await store.get_messages(conv_id, limit=settings.memory_max_turns * 2)
-        for h in history:
-            memory.append(mem_key, h["role"], h["content"])
+        if not think_done_sent:
+            think_done_sent = True
+            yield _thinking_done()
 
-    from vebox.prompts import build_messages
+        full_text = "".join(full_parts).strip()
+        memory.append(mem_key, "user", text)
+        memory.append(mem_key, "assistant", full_text)
+        user_message_id = None
+        if not regenerated:  # on regenerate the user turn is already stored
+            user_message_id = store.enqueue_message(conv_id, user.id, "user", text)
+        assistant_message_id = store.enqueue_message(conv_id, user.id, "assistant", full_text)
+        await store.touch_conversation(conv_id)
+        telemetry.record_request("chat")
+        telemetry.record_latency(0.0)
 
-    messages = build_messages(history, text)
-    semantic_key = ResponseCache.semantic_key(text)
+        payload: dict[str, Any] = {
+            "conversation_id": conv_id,
+            "full_text": full_text,
+            "assistant_message_id": assistant_message_id,
+            "user_message_id": user_message_id,
+        }
+        if think:
+            payload["thought_seconds"] = round(time.monotonic() - think_started, 1)
 
-    full_parts: list[str] = []
-    try:
-        # Check if we should run the demo script (when no keys are configured)
-        has_keys = any(len(p.pool.keys) > 0 for p in router.providers)
-        
-        if not has_keys:
-            from demo_agent import demo_stream
-            async for item in demo_stream():
-                if isinstance(item, dict):
-                    yield _sse(item["type"], item)
-                else:
-                    full_parts.append(item)
-                    yield _sse("delta", {"text": item})
-        else:
-            async for item in agent.stream(messages, semantic_key=semantic_key):
-                if isinstance(item, dict):
-                    yield _sse(item["type"], item)
-                else:
-                    full_parts.append(item)
-                    yield _sse("delta", {"text": item})
-    except Exception:  # noqa: BLE001 — never leak internals
-        log.exception("chat stream failed")
-        yield _sse("error", {"message": "I hit a snag — please try again."})
-        return
+        if speak and full_text:
+            summary = await spoken_summary(router, full_text)
+            audio = await tts.synthesize(summary)
+            if audio:
+                import base64
 
-    full_text = "".join(full_parts).strip()
-    memory.append(mem_key, "user", text)
-    memory.append(mem_key, "assistant", full_text)
-    store.enqueue_message(conv_id, user.id, "user", text)
-    store.enqueue_message(conv_id, user.id, "assistant", full_text)
-    await store.touch_conversation(conv_id)
-    telemetry.record_request("chat")
-    telemetry.record_latency(0.0)
+                payload["audio_b64"] = base64.b64encode(audio).decode("ascii")
 
-    payload: dict[str, Any] = {
-        "conversation_id": conv_id,
-        "full_text": full_text,
-    }
-
-    if speak and full_text:
-        summary = await spoken_summary(router, full_text)
-        audio = await tts.synthesize(summary)
-        if audio:
-            import base64
-
-            payload["audio_b64"] = base64.b64encode(audio).decode("ascii")
-
-    yield _sse("done", payload)
+        yield _sse("done", payload)
+    finally:
+        if slot_acquired:
+            _release_chat_slot()
 
 
 def _title_from(text: str) -> str:
@@ -435,7 +756,8 @@ async def api_chat(
     user: UserRecord = Depends(current_user),
 ) -> StreamingResponse:
     text = str(payload.get("text") or "").strip()
-    if not text:
+    regenerate = bool(payload.get("regenerate"))
+    if not text and not regenerate:
         raise HTTPException(status_code=400, detail="Message text is required.")
     if len(text) > 8_000:
         raise HTTPException(status_code=400, detail="That message is too long.")
@@ -443,8 +765,10 @@ async def api_chat(
     await _check_quota(user)
     conv_id = payload.get("conversation_id") or None
     speak = bool(payload.get("speak"))
+    think = bool(payload.get("think"))
+    _acquire_chat_slot()  # released when the SSE generator finishes
     return StreamingResponse(
-        _chat_stream(user, text, conv_id, speak),
+        _chat_stream(user, text, conv_id, speak, think=think, regenerate=regenerate),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -528,88 +852,150 @@ async def ws_endpoint(ws: WebSocket) -> None:
 
 async def _ws_chat(ws: WebSocket, user: UserRecord, msg: dict[str, Any]) -> None:
     text = str(msg.get("text") or "").strip()
-    if not text:
+    regenerate = bool(msg.get("regenerate"))
+    if not text and not regenerate:
         await ws.send_text(json.dumps({"type": "error", "message": "Empty message."}))
         return
     try:
         _friendly_rate_limit(user.id)
         await _check_quota(user)
+        _acquire_chat_slot()
     except HTTPException as exc:
         await ws.send_text(
             json.dumps({"type": "error", "message": str(exc.detail)})
         )
         return
 
-    conv_id = msg.get("conversation_id") or None
-    speak = bool(msg.get("speak", True))
+    try:
+        conv_id = msg.get("conversation_id") or None
+        speak = bool(msg.get("speak", True))
+        think = bool(msg.get("think"))
+        regenerated = False
 
-    if conv_id is None:
-        conv = await store.create_conversation(user.id, _title_from(text))
-        conv_id = conv.id
-    else:
-        conv = await store.get_conversation(conv_id)
-        if conv is None or conv.user_id != user.id:
-            await ws.send_text(json.dumps({"type": "error", "message": "Conversation not found."}))
+        if conv_id is None:
+            if regenerate:
+                await ws.send_text(json.dumps({"type": "error", "message": "Nothing to regenerate yet."}))
+                return
+            conv = await store.create_conversation(user.id, _title_from(text))
+            conv_id = conv.id
+        else:
+            conv = await store.get_conversation(conv_id)
+            if conv is None or conv.user_id != user.id:
+                await ws.send_text(json.dumps({"type": "error", "message": "Conversation not found."}))
+                return
+
+        mem_key = f"{user.id}:{conv_id}"
+        if regenerate:
+            redo_text = await _prepare_regenerate(user, conv_id, mem_key)
+            if redo_text is None:
+                await ws.send_text(json.dumps({"type": "error", "message": "Nothing to regenerate yet."}))
+                return
+            text = redo_text
+            regenerated = True
+
+        await ws.send_text(
+            json.dumps({"type": "start", "conversation_id": conv_id, "think": think})
+        )
+
+        history = memory.get(mem_key)
+        if not history:
+            history = await store.get_messages(conv_id, limit=settings.memory_max_turns * 2)
+            for h in history:
+                memory.append(mem_key, h["role"], h["content"])
+
+        from vebox.prompts import build_messages
+
+        messages = build_messages(history, text, think=think)
+        semantic_key = None if (think or regenerated) else ResponseCache.semantic_key(text)
+        full_parts: list[str] = []
+
+        think_started = time.monotonic()
+        think_done_sent = not think
+        if think:
+            await ws.send_text(json.dumps({"type": "thinking", "status": "start"}))
+
+        async def _send_think_done() -> None:
+            await ws.send_text(
+                json.dumps(
+                    {
+                        "type": "thinking",
+                        "status": "done",
+                        "seconds": round(time.monotonic() - think_started, 1),
+                    }
+                )
+            )
+
+        try:
+            # Check if we should run the demo script (when no keys are configured)
+            has_keys = any(len(p.pool.keys) > 0 for p in router.providers)
+
+            if not has_keys:
+                from demo_agent import demo_stream
+                async for item in demo_stream():
+                    if not think_done_sent:
+                        think_done_sent = True
+                        await _send_think_done()
+                    if isinstance(item, dict):
+                        await ws.send_text(json.dumps(item))
+                    else:
+                        full_parts.append(item)
+                        await ws.send_text(json.dumps({"type": "delta", "text": item}))
+            else:
+                async for item in agent.stream(messages, semantic_key=semantic_key):
+                    if not think_done_sent:
+                        think_done_sent = True
+                        await _send_think_done()
+                    if isinstance(item, dict):
+                        await ws.send_text(json.dumps(item))
+                    else:
+                        full_parts.append(item)
+                        await ws.send_text(json.dumps({"type": "delta", "text": item}))
+        except Exception:  # noqa: BLE001
+            log.exception("ws chat failed")
+            await ws.send_text(
+                json.dumps(
+                    {
+                        "type": "error",
+                        "message": (
+                            "The servers are under pressure right now — many people are "
+                            "chatting. Please try again in a moment."
+                        ),
+                    }
+                )
+            )
             return
 
-    await ws.send_text(json.dumps({"type": "start", "conversation_id": conv_id}))
+        if not think_done_sent:
+            await _send_think_done()
 
-    mem_key = f"{user.id}:{conv_id}"
-    history = memory.get(mem_key)
-    if not history:
-        history = await store.get_messages(conv_id, limit=settings.memory_max_turns * 2)
-        for h in history:
-            memory.append(mem_key, h["role"], h["content"])
+        full_text = "".join(full_parts).strip()
+        memory.append(mem_key, "user", text)
+        memory.append(mem_key, "assistant", full_text)
+        user_message_id = None
+        if not regenerated:
+            user_message_id = store.enqueue_message(conv_id, user.id, "user", text)
+        assistant_message_id = store.enqueue_message(conv_id, user.id, "assistant", full_text)
+        await store.touch_conversation(conv_id)
+        telemetry.record_request("chat")
 
-    from vebox.prompts import build_messages
+        done: dict[str, Any] = {
+            "conversation_id": conv_id,
+            "full_text": full_text,
+            "assistant_message_id": assistant_message_id,
+            "user_message_id": user_message_id,
+        }
+        if think:
+            done["thought_seconds"] = round(time.monotonic() - think_started, 1)
+        if speak and full_text:
+            summary = await spoken_summary(router, full_text)
+            audio = await tts.synthesize(summary)
+            if audio:
+                import base64
 
-    messages = build_messages(history, text)
-    semantic_key = ResponseCache.semantic_key(text)
-    full_parts: list[str] = []
-
-    try:
-        # Check if we should run the demo script (when no keys are configured)
-        has_keys = any(len(p.pool.keys) > 0 for p in router.providers)
-        
-        if not has_keys:
-            from demo_agent import demo_stream
-            async for item in demo_stream():
-                if isinstance(item, dict):
-                    await ws.send_text(json.dumps(item))
-                else:
-                    full_parts.append(item)
-                    await ws.send_text(json.dumps({"type": "delta", "text": item}))
-        else:
-            async for item in agent.stream(messages, semantic_key=semantic_key):
-                if isinstance(item, dict):
-                    await ws.send_text(json.dumps(item))
-                else:
-                    full_parts.append(item)
-                    await ws.send_text(json.dumps({"type": "delta", "text": item}))
-    except Exception:  # noqa: BLE001
-        log.exception("ws chat failed")
-        await ws.send_text(
-            json.dumps({"type": "error", "message": "I hit a snag — please try again."})
-        )
-        return
-
-    full_text = "".join(full_parts).strip()
-    memory.append(mem_key, "user", text)
-    memory.append(mem_key, "assistant", full_text)
-    store.enqueue_message(conv_id, user.id, "user", text)
-    store.enqueue_message(conv_id, user.id, "assistant", full_text)
-    await store.touch_conversation(conv_id)
-    telemetry.record_request("chat")
-
-    done: dict[str, Any] = {"conversation_id": conv_id, "full_text": full_text}
-    if speak and full_text:
-        summary = await spoken_summary(router, full_text)
-        audio = await tts.synthesize(summary)
-        if audio:
-            import base64
-
-            done["audio_b64"] = base64.b64encode(audio).decode("ascii")
-    await ws.send_text(json.dumps({"type": "done", **done}))
+                done["audio_b64"] = base64.b64encode(audio).decode("ascii")
+        await ws.send_text(json.dumps({"type": "done", **done}))
+    finally:
+        _release_chat_slot()
 
 
 # ----------------------------------------------------------------------
@@ -685,6 +1071,9 @@ with gr.Blocks(title="VeboxAI Engine Console") as demo:
         r = await ready()
         return (
             f"**/health:** `{h['status']}` · **/ready:** `{r['status']}` · "
+            f"storage: `{h['storage']['backend']}` "
+            f"({'persistent' if h['storage']['persistent'] else 'volatile'}) "
+            f"at `{h['storage']['data_dir']}` · "
             f"keys available: `{r['keys_available']}` · "
             f"cache entries: `{r['cache_entries']}` · "
             f"memory users: `{r['memory_users']}`"

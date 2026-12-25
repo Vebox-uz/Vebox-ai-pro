@@ -8,7 +8,7 @@ never in code (`.env` is git-ignored; `.env.example` lists names only).
 | Service | Purpose | Create at |
 |---|---|---|
 | Hugging Face | Inference engine Space (Gradio SDK) | huggingface.co |
-| Cloudflare | Worker (edge proxy) + Pages (frontend) | dash.cloudflare.com |
+| Cloudflare | ONE Worker = client page + edge proxy (manual `wrangler deploy`) | dash.cloudflare.com |
 | Neon | PostgreSQL (auth, conversations, usage) | neon.com |
 | Google AI Studio | Gemini API keys | aistudio.google.com |
 | Groq | Chat + Whisper STT keys | console.groq.com |
@@ -19,17 +19,17 @@ never in code (`.env` is git-ignored; `.env.example` lists names only).
 
 **Settings → Secrets and variables → Actions**
 
+The only workflow that deploys anything is `deploy-hf.yml` (the engine → the
+HF Space). The client + edge proxy are deployed **manually** by you with
+`wrangler` (see §3) — no Cloudflare tokens are needed in GitHub Actions.
+
 | Secret | Value |
 |---|---|
 | `HF_TOKEN` | HF token with **write** scope (fine-grained, scoped to the Space) |
-| `CLOUDFLARE_API_TOKEN` | Token with `Cloudflare Pages: Edit` + `Workers Scripts: Edit` |
-| `CLOUDFLARE_ACCOUNT_ID` | Cloudflare account id |
 
 | Variable | Value |
 |---|---|
-| `HF_SPACE` | `<hf-username>/vebox-ai-engine` (the Space repo id) |
-| `VITE_ADMIN_BACKEND_URL` | `https://<hf-username>-vebox-ai-engine.hf.space` |
-| `VITE_GITHUB_CLIENT_ID` | GitHub OAuth app client id |
+| `HF_SPACE` | `ahmadjon09-vebox-ai-demo` (the Space repo id) |
 
 **GitHub OAuth app:** set the callback URL to `https://ai.vebox.uz/login`
 (and `http://localhost:5173/login` for dev).
@@ -53,27 +53,83 @@ never in code (`.env` is git-ignored; `.env.example` lists names only).
 
 3. Push to `main` — `deploy-hf.yml` mirrors `backend/` and waits for `/health`.
 
-## 3. Cloudflare Worker
+### 2b. Storage Bucket (persistent `/data` mount)
 
-```bash
-cd worker
-npx wrangler var put BACKEND_ORIGIN https://<hf-username>-vebox-ai-engine.hf.space
-npx wrangler deploy
-```
+HF Spaces have an ephemeral filesystem — without a bucket, everything the
+engine stores in RAM is lost on restart/sleep/rebuild. Attach a bucket so the
+engine can persist data across restarts:
 
-Enable routes `ai.vebox.uz/api/*` and `ai.vebox.uz/ws/*` in `wrangler.toml`
-once the `vebox.uz` zone is on Cloudflare. **Do not route `/admin/*`.**
+1. Space settings → **Storage Bucket** → toggle on → **Create new bucket**
+   (e.g. `vebox-ai-demo-storage`).
+2. **Mount path:** `/data` · **Access mode:** Read & Write (as in the screenshot).
+3. **Bucket visibility: Private** for real user data. The screenshot shows
+   *Public* — a public bucket's files are downloadable by anyone who knows
+   the URL, and `vebox-data.json` contains emails, password hashes and chat
+   history. Public is only acceptable for a throwaway demo.
+4. Add the secret `DATA_DIR=/data` (Space settings → Variables and secrets).
+   It is auto-detected when `/data` exists, but setting it explicitly makes
+   the mount obvious in the Space config.
 
-## 4. Cloudflare Pages (frontend)
+How the engine uses it (`backend/vebox/storage.py` + `FileStore` in
+`backend/vebox/db.py`):
+
+| Priority | Backend | Survives restart? |
+|---|---|---|
+| 1 | Neon Postgres (`DATABASE_URL`) | ✅ |
+| 2 | Bucket file store (`<DATA_DIR>/vebox-data.json`, atomic tmp+fsync+rename, debounced 5 s flush) | ✅ |
+| 3 | In-memory store (dev/tests, or bucket not writable) | ❌ |
+
+Verify after deploy: `GET /health` returns
+`storage: {backend: "file", persistent: true, data_dir: "/data", …}` and
+`/ready` returns `storage_backend` / `storage_persistent`. The Gradio console
+at `/` shows the same line. Secrets (provider keys, `JWT_SECRET`) are never
+written to the bucket — only application data.
+
+Local development uses the same code path with `./data` (git-ignored):
+`DATA_DIR=./data` when running the engine outside HF.
+
+## 3+4. Cloudflare: client + edge proxy — ONE command, zero dashboard setup
+
+The client (React SPA) and the edge proxy are a **single Cloudflare Worker**
+(`frontend/wrangler.toml` + `frontend/proxy.mjs`). The Worker:
+
+- serves the built SPA (`./dist`) via Workers Assets, with SPA fallback to
+  `index.html` for client-side routes (this *is* the "page"), and
+- reverse-proxies `/api/*`, `/ws/*` (WebSocket streaming!), `/admin/*`,
+  `/health`, `/ready` to the engine at
+  `https://ahmadjon09-vebox-ai-demo.hf.space` (server-to-server, so engine
+  CORS never blocks the browser; CORS headers are re-added at the edge).
+
+You need **nothing configured in the Cloudflare dashboard** — `wrangler deploy`
+auto-creates the Worker and wires the asset serving. `BACKEND_ORIGIN`,
+`ALLOWED_ORIGINS` and `RATE_LIMIT_PER_MIN` are already set in
+`frontend/wrangler.toml`.
 
 ```bash
 cd frontend
-npm ci && npm run build
-npx wrangler pages deploy dist --project-name=vebox-ai
+npm install
+npm run cf:login     # one-time browser login; account is auto-detected
+npm run deploy       # = npm run build && wrangler deploy  → creates Worker + page
 ```
 
-Bind the project to the custom domain `ai.vebox.uz`. All API traffic uses
-**relative URLs** (`/api/*`, `/ws`) — the Worker routes above carry it.
+That's it — the app is live at `https://vebox-ai-demo.<your-subdomain>.workers.dev`
+(`workers_dev = true`, no custom domain needed for the demo).
+
+Optional, only if you want the custom domain `ai.vebox.uz` (zone on Cloudflare):
+add to `frontend/wrangler.toml`:
+
+```toml
+[[routes]]
+pattern = "ai.vebox.uz"
+custom_domain = true
+```
+
+and add `https://ai.vebox.uz` to `ALLOWED_ORIGINS` (already there by default).
+
+> The legacy standalone proxy in `worker/` still works if you ever prefer a
+> separate Worker, but the unified `frontend/` deploy above replaces both the
+> old `deploy-worker.yml` and `deploy-frontend.yml` GitHub workflows, which
+> have been removed — client deployment is fully manual by design.
 
 ## 5. Neon database
 

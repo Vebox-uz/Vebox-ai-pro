@@ -2,12 +2,13 @@
 
 export function LogoMark({ size = 30 }: { size?: number }) {
   return (
-    <img 
-      src="/logo.png" 
-      alt="VeboxAI" 
-      width={size} 
-      height={size} 
-      style={{ flexShrink: 0, objectFit: "contain", mixBlendMode: "screen" }} 
+    <img
+      src="/logo.png"
+      alt="VeboxAI"
+      width={size}
+      height={size}
+      className="logo-mark"
+      style={{ flexShrink: 0, objectFit: "contain" }}
     />
   );
 }

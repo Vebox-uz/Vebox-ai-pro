@@ -169,9 +169,9 @@ class Agent:
             except Exception as exc:  # noqa: BLE001
                 log.info("tool %s crashed: %s", name, exc)
                 tool_output = "TOOLRESULT error: the tool failed, answer from your own knowledge."
-            
+
             yield {"type": "tool_result", "name": name, "result": tool_output}
-            
+
             working.append({"role": "assistant", "content": buffer})
             working.append(
                 {"role": "user", "content": f"TOOLRESULT: {tool_output[:TOOL_RESULT_LIMIT]}"}

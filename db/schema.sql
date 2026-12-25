@@ -15,8 +15,12 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT,                     -- scrypt$N$r$p$salt$digest (NULL for OAuth-only)
     role          TEXT NOT NULL DEFAULT 'user'
                   CHECK (role IN ('user', 'admin')),
+    avatar        TEXT,                     -- avatar file name under <data_dir>/avatars/
     created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Idempotent upgrades for existing databases (pre-avatar schema):
+ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar TEXT;
 
 -- ----------------------------------------------------------------------
 -- Conversations & messages (written through the batched/debounced writer)
@@ -38,8 +42,15 @@ CREATE TABLE IF NOT EXISTS messages (
     user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role            TEXT NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
     content         TEXT NOT NULL,          -- truncated to 8k chars by the app
+    mid             TEXT,                   -- app-generated message id (feedback/deletion)
+    feedback        TEXT CHECK (feedback IN ('up', 'down')),
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+-- Idempotent upgrades for existing databases (pre-feedback schema):
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS mid TEXT;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS feedback TEXT;
+CREATE INDEX IF NOT EXISTS idx_messages_mid ON messages (mid);
 
 CREATE INDEX IF NOT EXISTS idx_messages_conversation
     ON messages (conversation_id, created_at);
