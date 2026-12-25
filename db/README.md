@@ -10,7 +10,7 @@ and safe to re-apply.
 **psql:**
 
 ```bash
-psql "$DATABASE_URL" -f db/schema.sql
+psql "$DATABASE_URL" -f backend/vebox/schema.sql
 ```
 
 ## Design notes (quota-smart persistence)

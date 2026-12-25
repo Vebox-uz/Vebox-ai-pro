@@ -1,6 +1,7 @@
 -- VeboxAI — Neon PostgreSQL schema
 -- Quota-smart by design: compact rows, batched writes, no per-token storage.
--- Apply with: psql "$DATABASE_URL" -f db/schema.sql   (or Neon's SQL editor)
+-- Applied automatically by the engine on first Postgres connect (vebox/db.py).
+-- Manual alternative: psql "$DATABASE_URL" -f backend/vebox/schema.sql
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 

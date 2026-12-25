@@ -142,7 +142,7 @@ and add `https://ai.vebox.uz` to `ALLOWED_ORIGINS` (already there by default).
 
 ## 5. Neon database
 
-Run `db/schema.sql` in the Neon SQL editor (or `psql "$DATABASE_URL" -f db/schema.sql`).
+Nothing to do: the engine applies `backend/vebox/schema.sql` automatically on its first Postgres connect (idempotent, `IF NOT EXISTS`). Manual alternative: `psql "$DATABASE_URL" -f backend/vebox/schema.sql`.
 
 Free-plan guardrails the app already respects: 100 CU-hours/month,
 1 GB/project, 5 GB egress, scale-to-zero after 5 min (lazy reconnects).
