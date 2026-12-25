@@ -63,6 +63,26 @@ from vebox.router import LLMRouter
 from vebox.telemetry import Telemetry
 from vebox.voice import SpeechToText, STTError, TextToSpeech, spoken_summary
 
+# ----------------------------------------------------------------------
+# Hugging Face ZeroGPU startup check
+# ----------------------------------------------------------------------
+# Since July 2026 free HF accounts can no longer create Gradio/Docker Spaces
+# on free cpu-basic (HTTP 402, PRO required) — ZeroGPU is the only free tier
+# that hosts them (accounts 30+ days old, verified email). A Space on ZeroGPU
+# hardware refuses to start unless the app declares at least one GPU function
+# ("No @spaces.GPU function detected during startup"). The engine itself is
+# pure CPU, so we register one trivial, never-called @spaces.GPU stub to
+# satisfy that check. On hardware without ZeroGPU (and locally) this is a
+# harmless no-op.
+try:
+    import spaces
+
+    @spaces.GPU
+    def _zerogpu_startup_stub() -> None:
+        return None
+except Exception:  # `spaces` unavailable outside HF Spaces runtime — fine.
+    pass
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",

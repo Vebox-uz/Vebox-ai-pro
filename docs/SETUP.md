@@ -37,7 +37,16 @@ HF Space). The client + edge proxy are deployed **manually** by you with
 ## 2. Hugging Face Space
 
 1. Create a Space → SDK **Gradio** → hardware **ZeroGPU** (free accounts;
-   `cpu-basic` now returns HTTP 402 without a paid plan).
+   `cpu-basic` now returns HTTP 402 without a paid plan — since July 2026 HF
+   only hosts Gradio/Docker Spaces on free accounts via ZeroGPU, which needs
+   a verified account older than 30 days).
+
+   > The engine declares one trivial `@spaces.GPU` stub in `app.py` — a
+   > ZeroGPU Space refuses to start with *"No @spaces.GPU function detected
+   > during startup"* without it. The stub is never called; the engine itself
+   > is pure CPU. The deploy workflow never calls `repos create` when the
+   > Space already exists (that endpoint returns 402 even for existing
+   > Spaces) — it just uploads.
 2. Add **secrets** (Space settings → Variables and secrets):
 
 | Secret | Notes |

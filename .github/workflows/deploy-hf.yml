@@ -21,34 +21,70 @@ jobs:
     env:
       # Where the engine lives. The repository *variable* HF_SPACE can override
       # it, but nothing needs to be configured — this fallback IS the real
-      # Space, so an unset variable can never produce an empty repo id again
-      # (that was the "Repo id ... : ''" failure).
+      # Space, so an unset variable can never produce an empty repo id again.
       HF_SPACE_ID: ${{ vars.HF_SPACE || 'ahmadjon09-vebox-ai-demo' }}
     steps:
       - uses: actions/checkout@v5
 
-      - name: Pre-flight — fail fast with a clear message
+      - name: Pre-flight — token present, Space id valid
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           if [ -z "$HF_TOKEN" ]; then
-            echo "::error::HF_TOKEN secret is missing or empty. Add a write-scoped Hugging Face token under Settings → Secrets and variables → Actions → Secrets (name: HF_TOKEN)."
+            echo "::error title=HF_TOKEN missing::Add a write-scoped Hugging Face token under Settings → Secrets and variables → Actions → Secrets (name: HF_TOKEN)."
             exit 1
           fi
-          echo "Deploying backend/ to Space: $HF_SPACE_ID"
+          # Tolerate common mistakes: full URL, trailing .hf.space, whitespace.
+          SID=$(printf '%s' "$HF_SPACE_ID" | tr -d '[:space:]' \
+            | sed -e 's#^https\{0,1\}://huggingface\.co/spaces/##' -e 's#\.hf\.space$##')
+          if ! printf '%s' "$SID" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+            echo "::error title=Invalid HF Space id::Got '$HF_SPACE_ID' (normalized: '$SID'). Expected 'owner/name', e.g. ahmadjon09-vebox-ai-demo."
+            exit 1
+          fi
+          echo "HF_SPACE_ID=$SID" >> "$GITHUB_ENV"
+          echo "Deploying backend/ to Space: $SID"
 
-      # Mirror only backend/ into the Space (official action, uses the hf CLI;
-      # excludes .github/ automatically). HF_TOKEN = write-scoped HF token.
+      # NOTE: we deliberately do NOT use `hf repos create --exist-ok` blindly.
+      # Since July 2026 creating Gradio/Docker Spaces on a free HF account
+      # returns 402 Payment Required ("...requires a PRO subscription") — and
+      # the create endpoint now rejects the call even when the Space ALREADY
+      # exists. The existing Space (ZeroGPU hardware, free tier) still accepts
+      # uploads, so we only create when the Space is actually missing.
       - name: Sync backend/ → HF Space
-        uses: huggingface/hub-sync@v0.4.0
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
-        with:
-          github_repo_id: ${{ github.repository }}
-          huggingface_repo_id: ${{ env.HF_SPACE_ID }}
-          hf_token: ${{ secrets.HF_TOKEN }}
-          subdirectory: backend
-          space_sdk: gradio
+        run: |
+          set -euo pipefail
+          pip install -q -U "huggingface_hub" >/dev/null
+          echo "hf CLI: $(hf version 2>/dev/null || echo unknown)"
+
+          code=$(curl -s -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $HF_TOKEN" \
+            "https://huggingface.co/api/spaces/$HF_SPACE_ID" || true)
+          echo "Space exists check: HTTP $code"
+
+          if [ "$code" != "200" ]; then
+            echo "Space missing — attempting to create it (sdk: gradio)…"
+            if ! out=$(hf repos create "$HF_SPACE_ID" --type space --space-sdk gradio --exist-ok 2>&1); then
+              echo "$out"
+              if printf '%s' "$out" | grep -qi "402\|PRO subscription"; then
+                echo "::error title=HF Space creation blocked (402)::Free HF accounts can no longer CREATE Gradio/Docker Spaces (PRO required since July 2026). Create the Space once in the HF web UI with Hardware = ZeroGPU (free for verified accounts 30+ days old), then re-run this workflow. Existing Spaces deploy fine."
+              else
+                echo "::error title=HF Space creation failed::$(printf '%s' "$out" | tail -c 600)"
+              fi
+              exit 1
+            fi
+          fi
+
+          if ! out=$(hf upload "$HF_SPACE_ID" backend --repo-type space \
+              --exclude "__pycache__/*" --exclude "*.pyc" \
+              --commit-message "Sync from ${GITHUB_REPOSITORY}@${GITHUB_SHA::7}" 2>&1); then
+            echo "$out"
+            echo "::error title=HF upload failed::$(printf '%s' "$out" | tail -c 600)"
+            exit 1
+          fi
+          echo "$out" | tail -n 5
+          echo "Sync completed → https://huggingface.co/spaces/$HF_SPACE_ID"
 
       - name: Wait for rebuild, then verify /health and /ready
         run: |

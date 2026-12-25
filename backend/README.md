@@ -5,6 +5,7 @@ colorFrom: indigo
 colorTo: purple
 sdk: gradio
 app_file: app.py
+suggested_hardware: zero-a10g
 pinned: false
 short_description: Voice-first assistant engine by Vebox
 ---
