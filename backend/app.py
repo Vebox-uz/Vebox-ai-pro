@@ -1119,6 +1119,7 @@ with gr.Blocks(title="VeboxAI Engine Console") as demo:
             f"### ✅ Deployed · VeboxAI Engine {ENGINE_VERSION}\n"
             f"Started **{STARTED_AT}** · storage `{h['storage']['backend']}`\n\n"
             f"**/health:** `{h['status']}` · **/ready:** `{r['status']}` · "
+            f"AI providers: {'`configured`' if r['providers_configured'] else '**NOT configured** — add GEMINI_API_KEYS / GROQ_API_KEYS in Space secrets'} · "
             f"storage: `{h['storage']['backend']}` "
             f"({'persistent' if h['storage']['persistent'] else 'volatile'}) "
             f"at `{h['storage']['data_dir']}` · "

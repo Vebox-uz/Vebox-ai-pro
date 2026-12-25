@@ -14,6 +14,10 @@ interface Props {
   onNewChat: () => void;
   onSelect: (id: string) => void;
   onDelete: (id: string) => void;
+  /** Conversation id whose delete confirmation is open (driven by the URL). */
+  pendingDeleteId: string | null;
+  onAskDelete: (conv: Conversation) => void;
+  onCancelDelete: () => void;
   onRename: (id: string, title: string) => void;
   onToggleTheme: () => void;
   onSignIn: () => void;
@@ -46,6 +50,9 @@ export default function Sidebar({
   onNewChat,
   onSelect,
   onDelete,
+  pendingDeleteId,
+  onAskDelete,
+  onCancelDelete,
   onRename,
   onToggleTheme,
   onSignIn,
@@ -56,7 +63,7 @@ export default function Sidebar({
   const [query, setQuery] = useState("");
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState("");
-  const [pendingDelete, setPendingDelete] = useState<Conversation | null>(null);
+  const pendingDelete = conversations.find((c) => c.id === pendingDeleteId) ?? null;
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -180,7 +187,7 @@ export default function Sidebar({
                         aria-label="Delete conversation"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setPendingDelete(conv);
+                          onAskDelete(conv);
                         }}
                       >
                         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
@@ -284,10 +291,10 @@ export default function Sidebar({
         open={pendingDelete !== null}
         title="Delete this chat?"
         confirmLabel="Delete chat"
-        onCancel={() => setPendingDelete(null)}
+        onCancel={onCancelDelete}
         onConfirm={() => {
           if (pendingDelete) onDelete(pendingDelete.id);
-          setPendingDelete(null);
+          onCancelDelete();
         }}
       >
         <p>

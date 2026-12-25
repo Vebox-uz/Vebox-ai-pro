@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import Sidebar from "../components/Sidebar";
 import MessageList, { type ChatMessage } from "../components/MessageList";
 import Composer from "../components/Composer";
@@ -43,6 +43,14 @@ const nextId = () => `m${++seq}`;
 export default function ChatPage() {
   const { user, signOut } = useAuth();
   const navigate = useNavigate();
+  const { conversationId: routeConvId } = useParams();
+  const [searchParams, setSearchParams] = useSearchParams();
+  // Modals live in the URL: ?modal=<canvas|delete-message|delete-chat>&id=<id>
+  const modal = searchParams.get("modal");
+  const modalId = searchParams.get("id");
+  const canvasMsgId = modal === "canvas" ? modalId : null;
+  const pendingMsgDeleteId = modal === "delete-message" ? modalId : null;
+  const pendingDeleteConvId = modal === "delete-chat" ? modalId : null;
 
   const [theme, setTheme] = useState(initialTheme());
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth > 760);
@@ -58,9 +66,7 @@ export default function ChatPage() {
   const [seasonal, setSeasonal] = useState(seasonalEnabled());
   const [voiceMode, setVoiceMode] = useState<VoiceReplyMode>(voiceReplyMode());
   const [speakingId, setSpeakingId] = useState<string | null>(null);
-  const [pendingMsgDelete, setPendingMsgDelete] = useState<ChatMessage | null>(null);
   const [showScrollDown, setShowScrollDown] = useState(false);
-  const [canvasMsgId, setCanvasMsgId] = useState<string | null>(null);
   const [usage, setUsage] = useState<UsageInfo | null>(null);
 
   const socketRef = useRef(new VoiceSocket());
@@ -112,6 +118,46 @@ export default function ChatPage() {
     void refreshUsage();
   }, [refreshUsage]);
 
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
+
+  const openModal = useCallback(
+    (name: string, id: string) => {
+      const next = new URLSearchParams(searchParams);
+      next.set("modal", name);
+      next.set("id", id);
+      setSearchParams(next); // push: Back closes the modal
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const closeModal = useCallback(() => {
+    const next = new URLSearchParams(searchParams);
+    next.delete("modal");
+    next.delete("id");
+    setSearchParams(next, { replace: true }); // no leftover history entry
+  }, [searchParams, setSearchParams]);
+
+  // Keep the URL and the open conversation in sync (deep links, Back/Forward).
+  useEffect(() => {
+    if (!routeConvId) {
+      setActiveId(null);
+      setMessages([]);
+      return;
+    }
+    if (routeConvId !== activeIdRef.current) void selectConversation(routeConvId);
+    // selectConversation is stable per toast; the route id is the only trigger.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [routeConvId]);
+
+  // A brand-new chat gets its URL as soon as the server assigns an id.
+  const syncRoute = useCallback(
+    (id: string) => {
+      if (window.location.pathname === "/") navigate(`/c/${id}`, { replace: true });
+    },
+    [navigate],
+  );
+
   const selectConversation = useCallback(
     async (id: string) => {
       setActiveId(id);
@@ -139,19 +185,24 @@ export default function ChatPage() {
     setActiveId(null);
     setMessages([]);
     setInput("");
-  }, []);
+    navigate("/");
+  }, [navigate]);
 
   const removeConversation = useCallback(
     async (id: string) => {
       try {
         await deleteConversation(id);
         setConversations((cs) => cs.filter((c) => c.id !== id));
-        if (id === activeId) newChat();
+        if (id === activeId) {
+          setActiveId(null);
+          setMessages([]);
+          navigate("/", { replace: true });
+        }
       } catch (err) {
         toast(err instanceof ApiError ? err.message : "Couldn't delete that conversation.", true);
       }
     },
-    [activeId, newChat, toast],
+    [activeId, navigate, toast],
   );
 
   const renameConv = useCallback(
@@ -359,6 +410,7 @@ export default function ChatPage() {
         if (payload.conversation_id && payload.conversation_id !== convId) {
           convId = payload.conversation_id;
           setActiveId(payload.conversation_id);
+          syncRoute(payload.conversation_id);
         }
         void refreshConversations();
         if (payload.audio_b64) {
@@ -390,6 +442,7 @@ export default function ChatPage() {
           if (id) {
             convId = id;
             setActiveId(id);
+            syncRoute(id);
           }
         },
         onDelta: appendDelta,
@@ -474,9 +527,14 @@ export default function ChatPage() {
     [toast],
   );
 
+  const pendingMsgDelete =
+    pendingMsgDeleteId !== null
+      ? messages.find((m) => (m.serverId ?? m.id) === pendingMsgDeleteId || m.id === pendingMsgDeleteId) ?? null
+      : null;
+
   const handleDeleteMessage = useCallback(async () => {
     const msg = pendingMsgDelete;
-    setPendingMsgDelete(null);
+    closeModal();
     if (!msg) return;
     try {
       if (msg.serverId) await apiDeleteMessage(msg.serverId);
@@ -484,7 +542,7 @@ export default function ChatPage() {
     } catch (err) {
       toast(err instanceof ApiError ? err.message : "Couldn't delete that message.", true);
     }
-  }, [pendingMsgDelete, toast]);
+  }, [pendingMsgDelete, closeModal, toast]);
 
   // ------------------------------------------------------------------
   // Hold-to-talk STT
@@ -592,7 +650,9 @@ export default function ChatPage() {
   // ------------------------------------------------------------------
   const sttSupported = typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
   const activeConv = conversations.find((c) => c.id === activeId);
-  const canvasMsg = canvasMsgId ? messages.find((m) => m.id === canvasMsgId) : null;
+  const canvasMsg = canvasMsgId
+    ? messages.find((m) => m.id === canvasMsgId || (m.serverId ?? m.id) === canvasMsgId) ?? null
+    : null;
   const canvasArtifacts = canvasMsg ? extractArtifacts(canvasMsg.content) : null;
 
   return (
@@ -611,8 +671,11 @@ export default function ChatPage() {
         user={user}
         theme={theme}
         onNewChat={newChat}
+        pendingDeleteId={pendingDeleteConvId}
+        onAskDelete={(c) => openModal("delete-chat", c.id)}
+        onCancelDelete={closeModal}
         onSelect={(id) => {
-          void selectConversation(id);
+          navigate(`/c/${id}`);
           if (window.innerWidth <= 760) setSidebarOpen(false);
         }}
         onDelete={removeConversation}
@@ -689,7 +752,7 @@ export default function ChatPage() {
             speakingId={speakingId}
             onSuggest={(t) => void send(t)}
             onFeedback={(m, v) => void handleFeedback(m, v)}
-            onDelete={(m) => setPendingMsgDelete(m)}
+            onDelete={(m) => openModal("delete-message", m.serverId ?? m.id)}
             onRegenerate={regenerate}
             onRetry={(m) => {
               const idx = messages.findIndex((x) => x.id === m.id);
@@ -698,7 +761,7 @@ export default function ChatPage() {
               if (prevUser?.content) void runGeneration({ text: prevUser.content });
             }}
             onSpeak={(m) => void speakMessage(m)}
-            onOpenCanvas={(m) => setCanvasMsgId(m.id)}
+            onOpenCanvas={(m) => openModal("canvas", m.serverId ?? m.id)}
           />
         </div>
 
@@ -739,7 +802,7 @@ export default function ChatPage() {
         <CanvasPanel
           artifacts={canvasArtifacts}
           streaming={!!canvasMsg.streaming}
-          onClose={() => setCanvasMsgId(null)}
+          onClose={closeModal}
         />
       )}
 
@@ -755,7 +818,7 @@ export default function ChatPage() {
         open={pendingMsgDelete !== null}
         title="Delete this message?"
         confirmLabel="Delete"
-        onCancel={() => setPendingMsgDelete(null)}
+        onCancel={closeModal}
         onConfirm={() => void handleDeleteMessage()}
       >
         <p>The message will be permanently removed from this conversation.</p>
