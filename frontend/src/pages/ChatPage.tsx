@@ -10,6 +10,8 @@ import UserAvatar from "../components/UserAvatar";
 import VoiceOrb from "../components/VoiceOrb";
 import SeasonalEffect from "../components/SeasonalEffect";
 import ConfirmDialog from "../components/ConfirmDialog";
+import CanvasPanel from "../components/CanvasPanel";
+import { extractArtifacts } from "../lib/artifacts";
 import { useAuth } from "../lib/auth";
 import {
   ApiError,
@@ -17,12 +19,14 @@ import {
   deleteMessage as apiDeleteMessage,
   getMessages,
   listConversations,
+  myUsage,
   renameConversation,
   sendFeedback,
   streamChat,
   synthesize,
   transcribe,
   type Conversation,
+  type UsageInfo,
 } from "../lib/api";
 import { VoiceSocket } from "../lib/ws";
 import { initialTheme, toggleTheme } from "../lib/theme";
@@ -56,6 +60,8 @@ export default function ChatPage() {
   const [speakingId, setSpeakingId] = useState<string | null>(null);
   const [pendingMsgDelete, setPendingMsgDelete] = useState<ChatMessage | null>(null);
   const [showScrollDown, setShowScrollDown] = useState(false);
+  const [canvasMsgId, setCanvasMsgId] = useState<string | null>(null);
+  const [usage, setUsage] = useState<UsageInfo | null>(null);
 
   const socketRef = useRef(new VoiceSocket());
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -89,6 +95,22 @@ export default function ChatPage() {
   useEffect(() => {
     void refreshConversations();
   }, [refreshConversations]);
+
+  const refreshUsage = useCallback(async () => {
+    if (!user) {
+      setUsage(null);
+      return;
+    }
+    try {
+      setUsage(await myUsage());
+    } catch {
+      /* soft fail — the pill just keeps its last value */
+    }
+  }, [user]);
+
+  useEffect(() => {
+    void refreshUsage();
+  }, [refreshUsage]);
 
   const selectConversation = useCallback(
     async (id: string) => {
@@ -346,6 +368,7 @@ export default function ChatPage() {
         }
         setBusy(false);
         fromVoiceRef.current = false;
+        void refreshUsage();
       };
 
       const fail = (message: string) => {
@@ -359,6 +382,7 @@ export default function ChatPage() {
         setOrb("idle");
         setBusy(false);
         fromVoiceRef.current = false;
+        void refreshUsage(); // a 429 means the allowance changed — re-sync
       };
 
       const callbacks = {
@@ -395,7 +419,7 @@ export default function ChatPage() {
       await streamChat(text, activeId, options, callbacks, controller.signal);
       abortRef.current = null;
     },
-    [activeId, busy, playAudioBase64, refreshConversations, thinkMode, toast, voiceMode],
+    [activeId, busy, playAudioBase64, refreshConversations, refreshUsage, thinkMode, toast, voiceMode],
   );
 
   const send = useCallback(
@@ -568,6 +592,8 @@ export default function ChatPage() {
   // ------------------------------------------------------------------
   const sttSupported = typeof window !== "undefined" && !!navigator.mediaDevices?.getUserMedia;
   const activeConv = conversations.find((c) => c.id === activeId);
+  const canvasMsg = canvasMsgId ? messages.find((m) => m.id === canvasMsgId) : null;
+  const canvasArtifacts = canvasMsg ? extractArtifacts(canvasMsg.content) : null;
 
   return (
     <div className="app-shell">
@@ -595,6 +621,7 @@ export default function ChatPage() {
         onSignIn={() => navigate("/login")}
         onSignOut={signOut}
         onOpenSettings={() => navigate("/settings")}
+        onOpenDashboard={() => navigate("/dashboard")}
       />
 
       <div className="main-column">
@@ -618,6 +645,15 @@ export default function ChatPage() {
             </span>
           )}
           <span className="spacer" />
+          {usage && (
+            <button
+              className={`pill quota-pill${usage.remaining === 0 ? " empty" : usage.remaining <= 3 ? " low" : ""}`}
+              onClick={() => navigate("/dashboard")}
+              title={`Daily allowance: ${usage.used_today} of ${usage.daily_limit} requests used — open your dashboard`}
+            >
+              {usage.remaining}/{usage.daily_limit} left
+            </button>
+          )}
           <button
             className={`icon-btn${seasonal ? " active" : ""}`}
             onClick={() => {
@@ -662,6 +698,7 @@ export default function ChatPage() {
               if (prevUser?.content) void runGeneration({ text: prevUser.content });
             }}
             onSpeak={(m) => void speakMessage(m)}
+            onOpenCanvas={(m) => setCanvasMsgId(m.id)}
           />
         </div>
 
@@ -697,6 +734,14 @@ export default function ChatPage() {
 
         <Footer />
       </div>
+
+      {canvasMsg && canvasArtifacts?.previewable && (
+        <CanvasPanel
+          artifacts={canvasArtifacts}
+          streaming={!!canvasMsg.streaming}
+          onClose={() => setCanvasMsgId(null)}
+        />
+      )}
 
       <div className="toast-stack" aria-live="polite">
         {toasts.map((t) => (

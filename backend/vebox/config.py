@@ -94,7 +94,9 @@ class Settings:
     admin_token: str = ""
 
     # --- Quotas / limits (soft, friendly) -------------------------------
-    user_daily_message_limit: int = 200
+    #: Per-account daily message allowance. Demo default: 15/day — enough to
+    #: genuinely try the assistant, small enough to protect free capacity.
+    user_daily_message_limit: int = 15
     rate_limit_capacity: float = 20.0
     rate_limit_refill_per_sec: float = 0.5
     #: Max simultaneously generated answers before the engine politely sheds
@@ -156,7 +158,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         github_client_id=e.get("GITHUB_CLIENT_ID", ""),
         github_client_secret=e.get("GITHUB_CLIENT_SECRET", ""),
         admin_token=e.get("ADMIN_TOKEN", ""),
-        user_daily_message_limit=int(e.get("USER_DAILY_MESSAGE_LIMIT", "200")),
+        user_daily_message_limit=int(e.get("USER_DAILY_MESSAGE_LIMIT", "15")),
         rate_limit_capacity=float(e.get("RATE_LIMIT_CAPACITY", "20")),
         rate_limit_refill_per_sec=float(e.get("RATE_LIMIT_REFILL_PER_SEC", "0.5")),
         max_concurrent_chats=int(e.get("MAX_CONCURRENT_CHATS", "24")),

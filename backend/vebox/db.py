@@ -96,6 +96,8 @@ class Store:
 
     # usage / quotas ---------------------------------------------------
     async def count_messages_today(self, user_id: str) -> int: ...
+    async def message_counts_by_day(self, user_id: str, days: int = 7) -> list[dict[str, Any]]: ...
+    async def user_stats(self, user_id: str) -> dict[str, Any]: ...
     async def record_usage(self, user_id: str, provider: str, tokens_in: int, tokens_out: int) -> None: ...
     async def close(self) -> None: ...
 
@@ -268,15 +270,58 @@ class InMemoryStore(Store):
         return len(batch)
 
     async def count_messages_today(self, user_id: str) -> int:
+        """Count today's *requests* (user turns) — the unit the daily limit uses."""
         cutoff = time.time() - 86_400
         await self.flush()
         n = sum(
             1
             for rows in self.messages.values()
             for m in rows
-            if m["user_id"] == user_id and m["ts"] >= cutoff
+            if m["user_id"] == user_id and m["role"] == "user" and m["ts"] >= cutoff
         )
         return n
+
+    async def message_counts_by_day(self, user_id: str, days: int = 7) -> list[dict[str, Any]]:
+        """Daily message counts for the last ``days`` days (dashboard chart)."""
+        await self.flush()
+        day = 86_400
+        now = time.time()
+        counts: dict[str, int] = {}
+        for i in range(days):
+            counts[time.strftime("%Y-%m-%d", time.localtime(now - (days - 1 - i) * day))] = 0
+        for rows in self.messages.values():
+            for m in rows:
+                if m["user_id"] != user_id or m.get("role") != "user":
+                    continue
+                key = time.strftime("%Y-%m-%d", time.localtime(m["ts"]))
+                if key in counts:
+                    counts[key] += 1
+        return [{"date": d, "count": c} for d, c in counts.items()]
+
+    async def user_stats(self, user_id: str) -> dict[str, Any]:
+        """Aggregate per-account numbers for the personal dashboard."""
+        await self.flush()
+        user = self.users.get(user_id)
+        conversations = [c for c in self.conversations.values() if c.user_id == user_id]
+        total_messages = 0
+        up = down = 0
+        for rows in self.messages.values():
+            for m in rows:
+                if m.get("user_id") != user_id:
+                    continue
+                total_messages += 1
+                fb = m.get("feedback")
+                if fb == "up":
+                    up += 1
+                elif fb == "down":
+                    down += 1
+        return {
+            "conversations": len(conversations),
+            "messages_total": total_messages,
+            "feedback_up": up,
+            "feedback_down": down,
+            "member_since": user.created_at if user else None,
+        }
 
     async def record_usage(self, user_id: str, provider: str, tokens_in: int, tokens_out: int) -> None:
         self.usage.append(
@@ -600,15 +645,71 @@ class PostgresStore(Store):
         return merged[-limit:]
 
     async def count_messages_today(self, user_id: str) -> int:
+        """Count today's *requests* (user turns) — the unit the daily limit uses."""
         await self.flush()
         rows = await self._fetch(
             """
             SELECT count(*)::int AS n FROM messages
-            WHERE user_id = $1 AND created_at > now() - interval '1 day'
+            WHERE user_id = $1 AND role = 'user' AND created_at > now() - interval '1 day'
             """,
             user_id,
         )
         return int(rows[0]["n"]) if rows else 0
+
+    async def message_counts_by_day(self, user_id: str, days: int = 7) -> list[dict[str, Any]]:
+        await self.flush()
+        try:
+            rows = await self._fetch(
+                """
+                SELECT to_char(created_at, 'YYYY-MM-DD') AS day, count(*)::int AS n
+                FROM messages
+                WHERE user_id = $1 AND role = 'user'
+                  AND created_at > now() - ($2 || ' days')::interval
+                GROUP BY day ORDER BY day
+                """,
+                user_id, str(days),
+            )
+            by_day = {r["day"]: int(r["n"]) for r in rows}
+        except Exception as exc:  # noqa: BLE001 — dashboard must never 500
+            log.info("message_counts_by_day failed: %s", exc)
+            by_day = {}
+        out: list[dict[str, Any]] = []
+        now = time.time()
+        for i in range(days):
+            key = time.strftime("%Y-%m-%d", time.localtime(now - (days - 1 - i) * 86_400))
+            out.append({"date": key, "count": by_day.get(key, 0)})
+        return out
+
+    async def user_stats(self, user_id: str) -> dict[str, Any]:
+        await self.flush()
+        user = await self.get_user(user_id)
+        conv_rows = await self._fetch(
+            "SELECT count(*)::int AS n FROM conversations WHERE user_id = $1", user_id
+        )
+        msg_rows = await self._fetch(
+            "SELECT count(*)::int AS n FROM messages WHERE user_id = $1", user_id
+        )
+        up = down = 0
+        try:
+            fb_rows = await self._fetch(
+                "SELECT feedback, count(*)::int AS n FROM messages "
+                "WHERE user_id = $1 AND feedback IS NOT NULL GROUP BY feedback",
+                user_id,
+            )
+            for r in fb_rows:
+                if r["feedback"] == "up":
+                    up = int(r["n"])
+                elif r["feedback"] == "down":
+                    down = int(r["n"])
+        except Exception as exc:  # noqa: BLE001 — pre-migration schema
+            log.info("feedback stats skipped: %s", exc)
+        return {
+            "conversations": int(conv_rows[0]["n"]) if conv_rows else 0,
+            "messages_total": int(msg_rows[0]["n"]) if msg_rows else 0,
+            "feedback_up": up,
+            "feedback_down": down,
+            "member_since": user.created_at if user else None,
+        }
 
     async def record_usage(self, user_id: str, provider: str, tokens_in: int, tokens_out: int) -> None:
         try:
