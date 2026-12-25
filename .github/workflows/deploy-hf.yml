@@ -22,7 +22,7 @@ jobs:
       # Where the engine lives. The repository *variable* HF_SPACE can override
       # it, but nothing needs to be configured — this fallback IS the real
       # Space, so an unset variable can never produce an empty repo id again.
-      HF_SPACE_ID: ${{ vars.HF_SPACE || 'ahmadjon09-vebox-ai-demo' }}
+      HF_SPACE_ID: ${{ vars.HF_SPACE || 'ahmadjon09/vebox-ai-demo' }}
     steps:
       - uses: actions/checkout@v5
 
@@ -34,9 +34,14 @@ jobs:
             echo "::error title=HF_TOKEN missing::Add a write-scoped Hugging Face token under Settings → Secrets and variables → Actions → Secrets (name: HF_TOKEN)."
             exit 1
           fi
-          # Tolerate common mistakes: full URL, trailing .hf.space, whitespace.
+          # Tolerate common mistakes: full URL, trailing .hf.space, whitespace,
+          # and a missing "owner/" prefix (then default to this repo's owner).
           SID=$(printf '%s' "$HF_SPACE_ID" | tr -d '[:space:]' \
             | sed -e 's#^https\{0,1\}://huggingface\.co/spaces/##' -e 's#\.hf\.space$##')
+          if printf '%s' "$SID" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+            SID="${GITHUB_REPOSITORY_OWNER:-$(printf '%s' "$GITHUB_REPOSITORY" | cut -d/ -f1)}/$SID"
+            echo "No owner in Space id — defaulting to repository owner: $SID"
+          fi
           if ! printf '%s' "$SID" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
             echo "::error title=Invalid HF Space id::Got '$HF_SPACE_ID' (normalized: '$SID'). Expected 'owner/name', e.g. ahmadjon09-vebox-ai-demo."
             exit 1
