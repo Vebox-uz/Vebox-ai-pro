@@ -1,0 +1,61 @@
+name: Deploy engine to Hugging Face Space
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - ".github/workflows/deploy-hf.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-hf
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Sync backend/ → HF Space + health check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # Mirror only backend/ into the Space (official action, uses the hf CLI;
+      # excludes .github/ automatically). HF_TOKEN = write-scoped HF token.
+      - uses: huggingface/hub-sync@v0.4.0
+        if: env.HF_TOKEN != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        with:
+          github_repo_id: ${{ github.repository }}
+          huggingface_repo_id: ${{ vars.HF_SPACE }}
+          hf_token: ${{ secrets.HF_TOKEN }}
+          subdirectory: backend
+          space_sdk: gradio
+
+      - name: Wait for rebuild, then verify /health and /ready
+        if: env.HF_SPACE != ''
+        env:
+          HF_SPACE: ${{ vars.HF_SPACE }}
+        run: |
+          set -euo pipefail
+          BASE="https://${HF_SPACE//\//-}.hf.space"
+          echo "Probing $BASE"
+          ok=""
+          for i in $(seq 1 40); do
+            code=$(curl -s -o /tmp/health.json -w '%{http_code}' "$BASE/health" || true)
+            if [ "$code" = "200" ]; then
+              echo "health: $(cat /tmp/health.json)"
+              code2=$(curl -s -o /tmp/ready.json -w '%{http_code}' "$BASE/ready" || true)
+              echo "ready:  $(cat /tmp/ready.json)"
+              ok=1
+              break
+            fi
+            echo "attempt $i: HTTP $code — waiting for the Space to rebuild…"
+            sleep 15
+          done
+          if [ -z "$ok" ]; then
+            echo "::error::Space did not become healthy within 10 minutes"
+            exit 1
+          fi

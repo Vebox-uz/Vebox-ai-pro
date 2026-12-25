@@ -1,0 +1,33 @@
+# VeboxAI edge proxy (Cloudflare Worker)
+# Thin WS/API router only — admin traffic must never pass through here.
+
+name = "vebox-ai-proxy"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+# --- Variables (override per environment with `wrangler var put`) ----------
+[vars]
+# Inference engine origin (Hugging Face Space, Docker host, or VPS).
+BACKEND_ORIGIN = "https://YOUR-SPACE-USERNAME-vebox-ai.hf.space"
+# Strict CORS allowlist (comma separated).
+ALLOWED_ORIGINS = "https://ai.vebox.uz,https://vebox.uz"
+# Friendly per-IP soft limit.
+RATE_LIMIT_PER_MIN = "60"
+
+# --- Preview on workers.dev -----------------------------------------------
+workers_dev = true
+
+# --- Production routes (enable after the zone ai.vebox.uz is on Cloudflare) -
+# The frontend (Cloudflare Pages) owns ai.vebox.uz; the Worker only takes the
+# API + realtime paths so static assets stay free and unlimited.
+# [[routes]]
+# pattern = "ai.vebox.uz/api/*"
+# zone_name = "vebox.uz"
+#
+# [[routes]]
+# pattern = "ai.vebox.uz/ws/*"
+# zone_name = "vebox.uz"
+
+# --- Observability ---------------------------------------------------------
+[observability]
+enabled = true
