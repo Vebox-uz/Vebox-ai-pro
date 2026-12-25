@@ -11,6 +11,8 @@ export type VoiceState = "idle" | "listening" | "thinking" | "speaking";
 export interface WsCallbacks {
   onStart?: (conversationId: string) => void;
   onDelta: (text: string) => void;
+  onToolCall?: (name: string, args: Record<string, any>) => void;
+  onToolResult?: (name: string, result: string) => void;
   onDone: (payload: { conversation_id: string; full_text: string; audio_b64?: string }) => void;
   onError: (message: string) => void;
 }
@@ -107,6 +109,12 @@ export class VoiceSocket {
             break;
           case "delta":
             cb.onDelta(String(msg.text));
+            break;
+          case "tool_call":
+            cb.onToolCall?.(String(msg.name), msg.args as Record<string, any>);
+            break;
+          case "tool_result":
+            cb.onToolResult?.(String(msg.name), String(msg.result));
             break;
           case "done":
             socket.removeEventListener("message", handler);

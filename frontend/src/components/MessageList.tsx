@@ -1,10 +1,18 @@
 import { useEffect, useRef } from "react";
 
+export interface ToolCall {
+  name: string;
+  args: Record<string, any>;
+  result?: string;
+  status: "running" | "done";
+}
+
 export interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
+  tools?: ToolCall[];
 }
 
 const SUGGESTIONS = [
@@ -58,7 +66,33 @@ export default function MessageList({
           </div>
           <div className="msg-body">
             <div className="msg-role">{m.role === "assistant" ? "VeboxAI" : "You"}</div>
-            <div className={`msg-content${m.streaming ? " cursor-blink" : ""}`}>{m.content}</div>
+            
+            {m.tools && m.tools.length > 0 && (
+              <div className="msg-tools">
+                {m.tools.map((t, idx) => (
+                  <div key={idx} className={`tool-call ${t.status}`}>
+                    <div className="tool-header">
+                      <span className="tool-icon">⚡</span>
+                      <span className="tool-name">
+                        {t.status === "running" ? "Using tool:" : "Used tool:"} <strong>{t.name}</strong>
+                      </span>
+                    </div>
+                    {Object.keys(t.args).length > 0 && (
+                      <div className="tool-args">{JSON.stringify(t.args)}</div>
+                    )}
+                    {t.result && (
+                      <div className="tool-result-toggle" title={t.result}>
+                        ✓ Result received
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            
+            {m.content && (
+              <div className={`msg-content${m.streaming ? " cursor-blink" : ""}`}>{m.content}</div>
+            )}
           </div>
         </div>
       ))}

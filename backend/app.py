@@ -375,9 +375,12 @@ async def _chat_stream(user: UserRecord, text: str, conv_id: str | None, speak: 
 
     full_parts: list[str] = []
     try:
-        async for delta in agent.stream(messages, semantic_key=semantic_key):
-            full_parts.append(delta)
-            yield _sse("delta", {"text": delta})
+        async for item in agent.stream(messages, semantic_key=semantic_key):
+            if isinstance(item, dict):
+                yield _sse(item["type"], item)
+            else:
+                full_parts.append(item)
+                yield _sse("delta", {"text": item})
     except Exception:  # noqa: BLE001 — never leak internals
         log.exception("chat stream failed")
         yield _sse("error", {"message": "I hit a snag — please try again."})
@@ -553,9 +556,12 @@ async def _ws_chat(ws: WebSocket, user: UserRecord, msg: dict[str, Any]) -> None
     full_parts: list[str] = []
 
     try:
-        async for delta in agent.stream(messages, semantic_key=semantic_key):
-            full_parts.append(delta)
-            await ws.send_text(json.dumps({"type": "delta", "text": delta}))
+        async for item in agent.stream(messages, semantic_key=semantic_key):
+            if isinstance(item, dict):
+                await ws.send_text(json.dumps(item))
+            else:
+                full_parts.append(item)
+                await ws.send_text(json.dumps({"type": "delta", "text": item}))
     except Exception:  # noqa: BLE001
         log.exception("ws chat failed")
         await ws.send_text(

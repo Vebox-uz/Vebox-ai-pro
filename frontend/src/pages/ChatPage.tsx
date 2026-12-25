@@ -160,6 +160,34 @@ export default function ChatPage() {
           ms.map((m) => (m.id === assistantId ? { ...m, content: received } : m)),
         );
       };
+      
+      const onToolCall = (name: string, args: any) => {
+        setMessages((ms) =>
+          ms.map((m) => {
+            if (m.id !== assistantId) return m;
+            const tools = [...(m.tools || [])];
+            tools.push({ name, args, status: "running" });
+            return { ...m, tools };
+          })
+        );
+      };
+
+      const onToolResult = (name: string, result: string) => {
+        setMessages((ms) =>
+          ms.map((m) => {
+            if (m.id !== assistantId || !m.tools) return m;
+            const tools = [...m.tools];
+            for (let i = tools.length - 1; i >= 0; i--) {
+              if (tools[i].name === name && tools[i].status === "running") {
+                tools[i] = { ...tools[i], status: "done", result };
+                break;
+              }
+            }
+            return { ...m, tools };
+          })
+        );
+      };
+      
       const finishDone = (payload: {
         conversation_id: string;
         full_text: string;
@@ -211,6 +239,8 @@ export default function ChatPage() {
           }
         },
         onDelta: appendDelta,
+        onToolCall,
+        onToolResult,
         onDone: finishDone,
         onError: fail,
       };

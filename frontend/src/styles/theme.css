@@ -23,10 +23,10 @@
   color-scheme: dark;
   --bg: #0b0d12;
   --bg-soft: #10131a;
-  --bg-elevated: #151924;
-  --bg-hover: #1b2130;
-  --border: #232a3a;
-  --border-soft: #1c2231;
+  --bg-elevated: rgba(21, 25, 36, 0.6);
+  --bg-hover: rgba(27, 33, 48, 0.7);
+  --border: rgba(35, 42, 58, 0.6);
+  --border-soft: rgba(28, 34, 49, 0.5);
   --text: #e8eaf0;
   --text-dim: #9aa3b5;
   --text-faint: #6b7488;
@@ -36,7 +36,7 @@
   --danger: #ff6b7a;
   --ok: #4ade80;
   --warn: #fbbf24;
-  --user-bubble: #1e2a44;
+  --user-bubble: rgba(30, 42, 68, 0.6);
   --assistant-bubble: transparent;
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --orb-1: #5b8cff;
@@ -86,6 +86,20 @@ body {
   color: var(--text);
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
+  position: relative;
+}
+
+[data-theme="dark"] body::before {
+  content: "";
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: radial-gradient(circle at 15% 50%, rgba(91, 140, 255, 0.08), transparent 25%),
+              radial-gradient(circle at 85% 30%, rgba(155, 107, 255, 0.08), transparent 25%);
+  z-index: -1;
+  pointer-events: none;
 }
 
 button,
@@ -143,6 +157,8 @@ a:hover {
   width: var(--sidebar-w);
   flex-shrink: 0;
   background: var(--bg-soft);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border-right: 1px solid var(--border-soft);
   display: flex;
   flex-direction: column;
@@ -430,6 +446,53 @@ a:hover {
   border-radius: var(--radius-md);
   display: inline-block;
   max-width: 100%;
+}
+
+.msg-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.tool-call {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  padding: 8px 12px;
+  font-size: 0.85rem;
+  color: var(--text-dim);
+}
+.tool-call.running {
+  border-left: 2px solid var(--accent);
+  animation: pulse 1.5s infinite;
+}
+.tool-call.done {
+  border-left: 2px solid #10b981;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+.tool-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+.tool-args {
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  color: var(--text);
+  background: rgba(0, 0, 0, 0.1);
+  padding: 4px;
+  border-radius: 4px;
+}
+.tool-result-toggle {
+  margin-top: 6px;
+  color: #10b981;
+  font-weight: 500;
+  font-size: 0.8em;
+  cursor: help;
 }
 
 .cursor-blink::after {

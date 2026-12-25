@@ -157,6 +157,8 @@ export interface ChatCallbacks {
   onDelta: (text: string) => void;
   onDone: (payload: { conversation_id: string; full_text: string; audio_b64?: string }) => void;
   onError: (message: string) => void;
+  onToolCall?: (name: string, args: Record<string, any>) => void;
+  onToolResult?: (name: string, result: string) => void;
 }
 
 export async function streamChat(
@@ -217,6 +219,8 @@ export async function streamChat(
         const payload = JSON.parse(dataMatch[1]);
         if (event === "start") callbacks.onStart?.(payload.conversation_id);
         else if (event === "delta") callbacks.onDelta(payload.text);
+        else if (event === "tool_call") callbacks.onToolCall?.(payload.name, payload.args);
+        else if (event === "tool_result") callbacks.onToolResult?.(payload.name, payload.result);
         else if (event === "done") callbacks.onDone(payload);
         else if (event === "error") callbacks.onError(payload.message);
       }

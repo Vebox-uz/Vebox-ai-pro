@@ -154,7 +154,7 @@ async def test_agent_stream_tool_round_then_answer():
         ]
     )
     agent = Agent(router)
-    chunks = [c async for c in agent.stream([{"role": "user", "content": "time?"}])]
+    chunks = [c async for c in agent.stream([{"role": "user", "content": "time?"}]) if isinstance(c, str)]
     assert "".join(chunks) == "It is 3 PM in Tashkent."
 
 
