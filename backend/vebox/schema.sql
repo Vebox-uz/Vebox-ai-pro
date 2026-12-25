@@ -4,6 +4,7 @@
 -- Manual alternative: psql "$DATABASE_URL" -f backend/vebox/schema.sql
 
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+CREATE EXTENSION IF NOT EXISTS "citext";
 
 -- ----------------------------------------------------------------------
 -- Accounts (email/password + GitHub OAuth)

@@ -831,6 +831,13 @@ class FileStore(InMemoryStore):
         self.file_path = self.data_dir / filename
         self._dirty = False
         super().__init__()
+        #: Legacy accounts found in an old snapshot, waiting to be moved to
+        #: Postgres. They are the ONLY accounts this file ever holds, and only
+        #: until the migration succeeds (see HybridStore.prepare).
+        self.pending_users: list[UserRecord] = []
+        #: Standalone file mode (no DATABASE_URL) keeps accounts here. In the
+        #: hybrid layout HybridStore switches this off: accounts go to Postgres.
+        self.persist_accounts = True
         self._restore(read_json(self.file_path))
 
     # -- snapshot ------------------------------------------------------
@@ -843,7 +850,7 @@ class FileStore(InMemoryStore):
                     "github_id": u.github_id, "password_hash": u.password_hash,
                     "role": u.role, "avatar": u.avatar, "created_at": u.created_at,
                 }
-                for u in self.users.values()
+                for u in (self.users.values() if self.persist_accounts else self.pending_users)
             ],
             "conversations": [
                 {
@@ -885,6 +892,17 @@ class FileStore(InMemoryStore):
         except OSError as exc:
             log.warning("file store persist failed (will retry): %s", exc)
             return False
+
+    async def purge_user(self, user_id: str) -> None:
+        """Drop a user's chats, messages and usage (accounts are in Postgres)."""
+        conv_ids = [cid for cid, c in self.conversations.items() if c.user_id == user_id]
+        for cid in conv_ids:
+            self.conversations.pop(cid, None)
+            self.messages.pop(cid, None)
+        self.usage = [u for u in self.usage if u.get("user_id") != user_id]
+        self._pending = [m for m in self._pending if m["user_id"] != user_id]
+        self._dirty = True
+        self._persist()
 
     # -- mutators mark the snapshot dirty ------------------------------
     async def create_user(self, user: UserRecord) -> UserRecord:
@@ -968,6 +986,88 @@ class FileStore(InMemoryStore):
         self._persist()
 
 
+class HybridStore:
+    """Accounts in Postgres; chats, messages, usage and avatars in ``data_dir``.
+
+    * Accounts (users table: email, GitHub id, password hash, role, avatar
+      filename) live in Neon Postgres — the source of truth for sign-in.
+    * Conversations, messages, feedback, usage and the avatar image files live
+      in the file store under ``data_dir`` (``/data`` = HF Storage Bucket).
+    * Any legacy accounts still in an old ``/data`` snapshot are moved into
+      Postgres once (:meth:`prepare`); the snapshot never holds accounts again.
+
+    Every method that is not an account method is forwarded to the file store,
+    so the rest of the engine keeps using the regular :class:`Store` API.
+    """
+
+    backend_name = "postgres+file"
+    persistent = True
+
+    def __init__(self, dsn: str, data_dir: Any) -> None:
+        self.accounts = PostgresStore(dsn)
+        self.content = FileStore(data_dir)
+        self.content.persist_accounts = False
+        self.content.pending_users = list(self.content.users.values())
+        self.content.users.clear()
+
+    # -- startup -------------------------------------------------------
+    async def prepare(self) -> None:
+        """Move legacy accounts to Postgres. Never raises (DB may be asleep)."""
+        pending = list(self.content.pending_users)
+        moved = 0
+        for user in pending:
+            try:
+                if await self.accounts.get_user(user.id) is None and (
+                    not user.email or await self.accounts.get_user_by_email(user.email) is None
+                ):
+                    await self.accounts.create_user(user)
+                self.content.pending_users.remove(user)
+                moved += 1
+            except Exception as exc:  # noqa: BLE001 — retry on next start
+                log.warning("legacy account migration paused: %s", exc)
+                break
+        if pending:
+            log.info("legacy accounts migrated to Postgres: %d/%d", moved, len(pending))
+            self.content._dirty = True
+            self.content._persist()
+
+    # -- accounts (Postgres) -------------------------------------------
+    async def get_user_by_email(self, email: str) -> UserRecord | None:
+        return await self.accounts.get_user_by_email(email)
+
+    async def get_user_by_github(self, github_id: str) -> UserRecord | None:
+        return await self.accounts.get_user_by_github(github_id)
+
+    async def get_user(self, user_id: str) -> UserRecord | None:
+        return await self.accounts.get_user(user_id)
+
+    async def create_user(self, user: UserRecord) -> UserRecord:
+        return await self.accounts.create_user(user)
+
+    async def update_user(self, user_id: str, **fields: Any) -> UserRecord | None:
+        return await self.accounts.update_user(user_id, **fields)
+
+    async def delete_user(self, user_id: str) -> bool:
+        deleted = await self.accounts.delete_user(user_id)
+        if deleted:
+            await self.content.purge_user(user_id)
+        return deleted
+
+    async def user_stats(self, user_id: str) -> dict[str, Any]:
+        stats = await self.content.user_stats(user_id)
+        user = await self.accounts.get_user(user_id)
+        stats["member_since"] = user.created_at if user else None
+        return stats
+
+    async def close(self) -> None:
+        await self.accounts.close()
+        await self.content.close()
+
+    # -- everything else (chats, messages, usage, feedback) -> file store
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.content, name)
+
+
 def make_store(database_url: str, data_dir: Any = None) -> Store:
     """Pick the store implementation from the environment.
 
@@ -978,6 +1078,11 @@ def make_store(database_url: str, data_dir: Any = None) -> Store:
     """
     if database_url:
         if database_url.startswith("postgres"):
+            if data_dir:
+                from vebox.storage import is_writable, resolve_data_dir  # noqa: PLC0415
+
+                if is_writable(resolve_data_dir(str(data_dir))):
+                    return HybridStore(database_url, resolve_data_dir(str(data_dir)))
             return PostgresStore(database_url)
         # Allow JSON blobs for hermetic local runs.
         try:
