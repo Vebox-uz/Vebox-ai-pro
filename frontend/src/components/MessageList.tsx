@@ -41,12 +41,8 @@ export default function MessageList({
         <div className="orb-wrap">
           <div className="orb idle" aria-hidden="true" />
         </div>
-        <h1>Talk to VeboxAI</h1>
-        <p>
-          Voice-first answers in any language — press the microphone, speak naturally, and
-          keep the full transcript here.
-        </p>
-        <div className="suggestions">
+        <h1 className="animate-fade-up">Talk to VeboxAI</h1>
+        <div className="suggestions animate-fade-up delay-1">
           {SUGGESTIONS.map((s) => (
             <button key={s} className="suggestion" onClick={() => onSuggest(s)}>
               {s}
@@ -60,9 +56,9 @@ export default function MessageList({
   return (
     <div className="chat-inner">
       {messages.map((m) => (
-        <div key={m.id} className={`msg ${m.role}`}>
+        <div key={m.id} className={`msg ${m.role} animate-msg`}>
           <div className={`msg-avatar ${m.role}`}>
-            {m.role === "assistant" ? <img src="/logo.png" alt="VeboxAI" style={{width: "100%", height: "100%", objectFit: "cover"}} /> : "You".slice(0, 1)}
+            {m.role === "assistant" ? <img src="/logo.png" alt="VeboxAI" style={{width: "100%", height: "100%", objectFit: "contain", mixBlendMode: "screen"}} /> : "You".slice(0, 1)}
           </div>
           <div className="msg-body">
             <div className="msg-role">{m.role === "assistant" ? "VeboxAI" : "You"}</div>

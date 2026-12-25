@@ -7,7 +7,7 @@ export function LogoMark({ size = 30 }: { size?: number }) {
       alt="VeboxAI" 
       width={size} 
       height={size} 
-      style={{ flexShrink: 0, borderRadius: "20%", objectFit: "cover", backgroundColor: "#0b0d12" }} 
+      style={{ flexShrink: 0, objectFit: "contain", mixBlendMode: "screen" }} 
     />
   );
 }
