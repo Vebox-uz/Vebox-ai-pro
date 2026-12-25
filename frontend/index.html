@@ -43,5 +43,35 @@
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
+    <script>
+      // Deploy guard: if the app hasn't mounted a few seconds after load,
+      // something is being served incorrectly (typically the raw source
+      // folder instead of the built ./dist). Explain it instead of showing
+      // a blank page. Never appears when the app loads normally.
+      (function () {
+        function check() {
+          var root = document.getElementById("root");
+          if (!root || root.childElementCount > 0) return; // app mounted — all good
+          var el = document.createElement("div");
+          el.setAttribute("role", "alert");
+          el.style.cssText =
+            "position:fixed;inset:0;z-index:9999;display:flex;align-items:center;justify-content:center;" +
+            "background:#0b0d12;color:#e8eaf0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:24px";
+          el.innerHTML =
+            '<div style="max-width:560px;text-align:center">' +
+            '<div style="font-size:40px;margin-bottom:12px">⚠️</div>' +
+            '<h1 style="font-size:20px;margin:0 0 10px">The app failed to load</h1>' +
+            '<p style="opacity:.75;line-height:1.6;margin:0 0 14px">' +
+            "This deployment is serving the <b>source files</b> instead of the built app " +
+            "(a missing <code>/manifest.webmanifest</code> 404 in the console confirms it).</p>" +
+            '<p style="opacity:.75;line-height:1.6;margin:0 0 14px">Fix: run <code style="background:#1a1e28;padding:2px 6px;border-radius:6px">cd frontend &amp;&amp; npm install &amp;&amp; npm run deploy</code> ' +
+            "and point the domain at the <b>vebox-ai-demo</b> Worker.</p>" +
+            '<p style="opacity:.5;font-size:13px;margin:0">VeboxAI deploy guard</p></div>';
+          document.body.appendChild(el);
+        }
+        if (document.readyState === "complete") setTimeout(check, 6000);
+        else window.addEventListener("load", function () { setTimeout(check, 6000); });
+      })();
+    </script>
   </body>
 </html>

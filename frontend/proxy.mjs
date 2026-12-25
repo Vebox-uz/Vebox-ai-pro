@@ -64,7 +64,12 @@ export default {
     const url = new URL(request.url);
     const allowed = parseOrigins(env.ALLOWED_ORIGINS);
     const origin = request.headers.get("Origin");
-    const isAllowed = !!origin && allowed.includes(origin);
+    // Same-origin requests (the SPA served by this very Worker — whether on
+    // *.workers.dev, a pages.dev preview or a custom domain) are ALWAYS
+    // allowed. This keeps the "deploy with zero configuration" promise: the
+    // ALLOWED_ORIGINS allowlist only governs *cross-origin* callers.
+    const isSameOrigin = !!origin && origin === url.origin;
+    const isAllowed = isSameOrigin || (!!origin && allowed.includes(origin));
 
     const isProxyPath = PROXY_PREFIXES.some(
       (p) => url.pathname === p || url.pathname.startsWith(p + "/"),
