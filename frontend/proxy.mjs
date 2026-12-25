@@ -117,6 +117,17 @@ export default {
       const isUpgrade = (request.headers.get("Upgrade") || "").toLowerCase() === "websocket";
       const fwd = new Headers(request.headers);
       fwd.delete("host");
+      // Location hints for the model (date/place context). Always overwritten or
+      // removed here, so a client cannot spoof them through its own headers.
+      const cf = request.cf || {};
+      for (const [name, value] of [
+        ["X-Client-Country", cf.country],
+        ["X-Client-City", cf.city],
+        ["X-Client-Timezone", cf.timezone],
+      ]) {
+        if (value) fwd.set(name, encodeURIComponent(String(value)));
+        else fwd.delete(name);
+      }
       if (!isUpgrade) {
         fwd.delete("origin");
         fwd.delete("referer");

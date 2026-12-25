@@ -5,6 +5,7 @@ import MessageActions from "./MessageActions";
 import UserAvatar from "./UserAvatar";
 import ArtifactPreview from "./ArtifactPreview";
 import { extractArtifacts } from "../lib/artifacts";
+import ToolIcon, { toolLabel } from "./ToolIcon";
 
 export interface ToolCall {
   name: string;
@@ -199,7 +200,8 @@ export default function MessageList({
                           </svg>
                         )}
                         <span className="tool-name">
-                          {t.status === "running" ? "Running" : "Used"} <strong>{t.name}</strong>
+                          <ToolIcon name={t.name} />
+                          {t.status === "running" ? `${toolLabel(t.name)}…` : toolLabel(t.name)}
                         </span>
                       </div>
                       {Object.keys(t.args).length > 0 && (

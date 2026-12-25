@@ -113,7 +113,8 @@ class Settings:
     memory_max_turns: int = 40
 
     # --- Voice ----------------------------------------------------------
-    tts_voice: str = "en-US-AriaNeural"
+    #: Empty = pick by the text's language (see vebox.voice.tts.pick_voice).
+    tts_voice: str = ""
     tts_max_chunk_chars: int = 600
 
     # --- Engine ---------------------------------------------------------
@@ -168,7 +169,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         cache_ttl_seconds=int(e.get("CACHE_TTL_SECONDS", "600")),
         memory_max_users=int(e.get("MEMORY_MAX_USERS", "500")),
         memory_max_turns=int(e.get("MEMORY_MAX_TURNS", "40")),
-        tts_voice=e.get("TTS_VOICE", "en-US-AriaNeural"),
+        tts_voice=e.get("TTS_VOICE", ""),
         tts_max_chunk_chars=int(e.get("TTS_MAX_CHUNK_CHARS", "600")),
         engine_port=int(e.get("PORT", "7860")),
         upstream_timeout_seconds=float(e.get("UPSTREAM_TIMEOUT_SECONDS", "60")),
