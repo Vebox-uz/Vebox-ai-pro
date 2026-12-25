@@ -142,7 +142,7 @@ and add `https://ai.vebox.uz` to `ALLOWED_ORIGINS` (already there by default).
 
 ## 5. Neon database
 
-Nothing to do: the engine applies `backend/vebox/schema.sql` automatically on its first Postgres connect (idempotent, `IF NOT EXISTS`). Manual alternative: `psql "$DATABASE_URL" -f backend/vebox/schema.sql`.
+**Storage split:** with `DATABASE_URL` set, *accounts* (email, GitHub id, password hash, role, avatar filename) live in Neon Postgres, while *chats, messages, feedback, usage and avatar images* live in `DATA_DIR` (`/data` = HF Storage Bucket). Without `DATABASE_URL` everything is in `DATA_DIR`. Nothing to do: the engine applies `backend/vebox/schema.sql` automatically on its first Postgres connect (idempotent, `IF NOT EXISTS`). Manual alternative: `psql "$DATABASE_URL" -f backend/vebox/schema.sql`.
 
 Free-plan guardrails the app already respects: 100 CU-hours/month,
 1 GB/project, 5 GB egress, scale-to-zero after 5 min (lazy reconnects).

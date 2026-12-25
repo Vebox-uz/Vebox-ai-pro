@@ -155,6 +155,9 @@ except ImportError:  # local development / CI without the `spaces` package
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     writer.start()
+    prepare = getattr(store, "prepare", None)
+    if prepare is not None:
+        await prepare()
 
     async def discovery_loop() -> None:
         while True:
@@ -1092,6 +1095,12 @@ async def _console_chat(message: str, history: list[dict[str, str]]) -> str:
     return result.text
 
 
+from datetime import datetime, timezone  # noqa: E402
+
+#: When this engine process started (shown on the console as the deploy time).
+STARTED_AT = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+ENGINE_VERSION = app.version  # captured before gr.mount_gradio_app rebinds `app`
+
 with gr.Blocks(title="VeboxAI Engine Console") as demo:
     gr.Markdown(
         "# VeboxAI Engine Console\n"
@@ -1107,6 +1116,8 @@ with gr.Blocks(title="VeboxAI Engine Console") as demo:
         h = await health()
         r = await ready()
         return (
+            f"### ✅ Deployed · VeboxAI Engine {ENGINE_VERSION}\n"
+            f"Started **{STARTED_AT}** · storage `{h['storage']['backend']}`\n\n"
             f"**/health:** `{h['status']}` · **/ready:** `{r['status']}` · "
             f"storage: `{h['storage']['backend']}` "
             f"({'persistent' if h['storage']['persistent'] else 'volatile'}) "
