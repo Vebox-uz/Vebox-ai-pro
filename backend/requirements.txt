@@ -8,7 +8,9 @@
 #    we stay on the 0.x line.
 fastapi>=0.115.2,<0.164
 starlette>=0.46,<1.0
-gradio>=5.49,<6
+# Pinned to the same 5.x line as README sdk_version (HF builds with that exact
+# version). Do NOT let HF default to latest (6.x) — it needs starlette>=1 and breaks.
+gradio==5.50.0
 uvicorn[standard]>=0.30,<1
 httpx>=0.27,<1
 python-multipart>=0.0.9

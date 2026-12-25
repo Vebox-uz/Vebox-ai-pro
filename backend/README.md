@@ -4,6 +4,7 @@ emoji: 🎙️
 colorFrom: indigo
 colorTo: purple
 sdk: gradio
+sdk_version: 5.50.0
 app_file: app.py
 suggested_hardware: zero-a10g
 pinned: false
