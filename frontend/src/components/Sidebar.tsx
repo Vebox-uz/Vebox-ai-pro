@@ -2,6 +2,7 @@ import type { Conversation } from "../lib/api";
 import { LogoLockup } from "./Logo";
 import ThemeToggle from "./ThemeToggle";
 import type { User } from "../lib/api";
+import SeasonalEffect from "./SeasonalEffect";
 
 interface Props {
   collapsed: boolean;
@@ -42,7 +43,8 @@ export default function Sidebar({
 }: Props) {
   return (
     <aside className={`sidebar${collapsed ? " collapsed" : ""}`}>
-      <div className="sidebar-inner">
+      <SeasonalEffect />
+      <div className="sidebar-inner" style={{ position: "relative", zIndex: 1 }}>
         <div className="sidebar-brand">
           <LogoLockup />
         </div>

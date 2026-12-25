@@ -62,7 +62,7 @@ export default function MessageList({
       {messages.map((m) => (
         <div key={m.id} className={`msg ${m.role}`}>
           <div className={`msg-avatar ${m.role}`}>
-            {m.role === "assistant" ? "V" : "You".slice(0, 1)}
+            {m.role === "assistant" ? <img src="/logo.png" alt="VeboxAI" style={{width: "100%", height: "100%", objectFit: "cover"}} /> : "You".slice(0, 1)}
           </div>
           <div className="msg-body">
             <div className="msg-role">{m.role === "assistant" ? "VeboxAI" : "You"}</div>

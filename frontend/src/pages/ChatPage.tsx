@@ -326,6 +326,12 @@ export default function ChatPage() {
 
   return (
     <div className="app-shell">
+      {sidebarOpen && window.innerWidth <= 760 && (
+        <div 
+          style={{ position: "fixed", inset: 0, zIndex: 20, background: "rgba(0,0,0,0.5)" }} 
+          onClick={() => setSidebarOpen(false)} 
+        />
+      )}
       <Sidebar
         collapsed={!sidebarOpen}
         conversations={conversations}
@@ -333,7 +339,10 @@ export default function ChatPage() {
         user={user}
         theme={theme}
         onNewChat={newChat}
-        onSelect={selectConversation}
+        onSelect={(id) => {
+          selectConversation(id);
+          if (window.innerWidth <= 760) setSidebarOpen(false);
+        }}
         onDelete={removeConversation}
         onToggleTheme={handleToggleTheme}
         onSignIn={() => navigate("/login")}
