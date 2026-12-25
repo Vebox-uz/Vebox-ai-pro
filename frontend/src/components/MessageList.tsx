@@ -5,7 +5,7 @@ import MessageActions from "./MessageActions";
 import UserAvatar from "./UserAvatar";
 import ArtifactPreview from "./ArtifactPreview";
 import { extractArtifacts } from "../lib/artifacts";
-import ToolIcon, { toolLabel } from "./ToolIcon";
+import ToolIcon, { toolDetail, toolLabel } from "./ToolIcon";
 
 export interface ToolCall {
   name: string;
@@ -190,23 +190,21 @@ export default function MessageList({
               {m.tools && m.tools.length > 0 && (
                 <div className="msg-tools">
                   {m.tools.map((t, idx) => (
-                    <div key={idx} className={`tool-call ${t.status}`}>
+                    <div key={idx} className={`tool-call ${t.status}`} title={toolDetail(t.args) || undefined}>
                       <div className="tool-header">
                         {t.status === "running" ? (
-                          <span className="spinner" style={{ width: 12, height: 12 }} />
+                          <span className="spinner" style={{ width: 11, height: 11, marginRight: 2 }} />
                         ) : (
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" className="tool-check" aria-hidden="true">
+                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="#10b981" strokeWidth="2.6" strokeLinecap="round" className="tool-check" aria-hidden="true">
                             <path d="M20 6 9 17l-5-5" />
                           </svg>
                         )}
+                        <ToolIcon name={t.name} />
                         <span className="tool-name">
-                          <ToolIcon name={t.name} />
                           {t.status === "running" ? `${toolLabel(t.name)}…` : toolLabel(t.name)}
                         </span>
+                        {toolDetail(t.args) && <span className="tool-detail">{toolDetail(t.args)}</span>}
                       </div>
-                      {Object.keys(t.args).length > 0 && (
-                        <code className="tool-args">{JSON.stringify(t.args)}</code>
-                      )}
                     </div>
                   ))}
                 </div>

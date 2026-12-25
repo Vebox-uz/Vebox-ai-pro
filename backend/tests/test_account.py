@@ -147,7 +147,7 @@ async def test_change_password_roundtrip():
 def test_build_messages_think_flag():
     plain = build_messages([], "hello")
     deep = build_messages([], "hello", think=True)
-    assert plain[0]["content"] == SYSTEM_PROMPT
+    assert plain[0]["content"].startswith(SYSTEM_PROMPT)
     assert DEEP_THINK not in plain[0]["content"]
     assert DEEP_THINK in deep[0]["content"]
     # The rest of the conversation is identical.

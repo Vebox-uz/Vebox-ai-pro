@@ -5,11 +5,32 @@ const LABELS: Record<string, string> = {
   units: "Converting units",
   get_weather: "Checking the weather",
   get_crypto_price: "Checking crypto prices",
+  currency_rate: "Checking the so'm rate",
+  exchange_rate: "Converting currency",
+  prayer_times: "Checking prayer times",
+  public_holidays: "Checking public holidays",
+  air_quality: "Checking air quality",
+  wikipedia: "Looking up Wikipedia",
 };
 
 /** Human-readable name for a tool, falling back to its raw id. */
 export function toolLabel(name: string): string {
   return LABELS[name] ?? name.replace(/_/g, " ");
+}
+
+/** The most meaningful argument as plain text (query, city, coin, ...). */
+export function toolDetail(args: Record<string, unknown> | undefined): string {
+  if (!args) return "";
+  const preferred = ["query", "topic", "city", "code", "coin", "from_currency", "to_currency", "expression", "text", "year"];
+  for (const key of preferred) {
+    const v = args[key];
+    if (typeof v === "string" && v.trim()) return v.trim();
+    if (typeof v === "number") return String(v);
+  }
+  for (const v of Object.values(args)) {
+    if (typeof v === "string" && v.trim()) return v.trim();
+  }
+  return "";
 }
 
 /** Small line icon per tool, drawn inline (no extra assets). */
@@ -67,6 +88,41 @@ export default function ToolIcon({ name }: { name: string }) {
         <svg {...common}>
           <circle cx="12" cy="12" r="9" />
           <path d="M14.5 9.5c-.4-1-1.4-1.5-2.5-1.5-1.5 0-2.5.8-2.5 2s1 1.7 2.5 2 2.5.8 2.5 2-1 2-2.5 2c-1.2 0-2.2-.6-2.6-1.6M12 6v2m0 8v2" />
+        </svg>
+      );
+    case "currency_rate":
+    case "exchange_rate":
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="9" />
+          <path d="M9 9.5h5a1.5 1.5 0 0 1 0 3H10a1.5 1.5 0 0 0 0 3h5M12 6.5v11" />
+        </svg>
+      );
+    case "prayer_times":
+      return (
+        <svg {...common}>
+          <path d="M3 17a9 9 0 0 1 18 0" />
+          <path d="M12 4v3M5.6 9.6l2 2M18.4 9.6l-2 2M2 17h20" />
+        </svg>
+      );
+    case "public_holidays":
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="18" rx="2" />
+          <path d="M16 2v4M8 2v4M3 10h18" />
+        </svg>
+      );
+    case "air_quality":
+      return (
+        <svg {...common}>
+          <path d="M9.6 4.6A2 2 0 1 1 11 8H2M12.6 19.4A2 2 0 1 0 14 16H2M17.7 7.7A2.5 2.5 0 1 1 19.5 12H2" />
+        </svg>
+      );
+    case "wikipedia":
+      return (
+        <svg {...common}>
+          <path d="M4 5a2 2 0 0 1 2-2h5v18H6a2 2 0 0 0-2 2z" />
+          <path d="M20 5a2 2 0 0 0-2-2h-5v18h5a2 2 0 0 1 2 2z" />
         </svg>
       );
     default:

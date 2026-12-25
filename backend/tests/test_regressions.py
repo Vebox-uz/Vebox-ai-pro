@@ -70,3 +70,47 @@ async def test_chat_context_has_tashkent_date_and_location():
     text = await _chat_context(UserRecord(id="ctx-user"), None, info)
     assert "Current date and time" in text and "Asia/Tashkent" in text
     assert "Tashkent, UZ" in text
+
+
+def test_public_api_formatters():
+    from datetime import date
+
+    from vebox.tools.publicapis import (
+        format_air_quality,
+        format_cbu_rate,
+        format_conversion,
+        format_holidays,
+        format_prayer_times,
+        format_wiki_summary,
+    )
+
+    rows = [{"Ccy": "USD", "Nominal": "1", "Rate": "12106.23", "CcyNm_EN": "US Dollar", "Date": "25.12.2026"}]
+    assert "12106.23 UZS" in format_cbu_rate(rows, "usd")
+    rates = {"USD": 1, "UZS": 12000}
+    assert "= 12,000.00 UZS" in format_conversion(rates, 1, "USD", "UZS", "now")
+    pt = {"data": {"timings": {"Fajr": "06:07", "Sunrise": "07:47", "Dhuhr": "12:23",
+                               "Asr": "14:41", "Maghrib": "16:59", "Isha": "18:33"},
+                   "date": {"readable": "25 Dec 2026"}}}
+    assert "Fajr 06:07" in format_prayer_times(pt, "Tashkent")
+    hol = [{"date": "2026-09-01", "localName": "Mustaqillik kuni"}, {"date": "2026-01-01", "localName": "Yangi yil"}]
+    assert "2026-09-01: Mustaqillik kuni" in format_holidays(hol, 2026, date(2026, 6, 1))
+    assert "US AQI 139 (unhealthy for sensitive groups)" in format_air_quality({"current": {"us_aqi": 139, "pm2_5": 31.1}}, "Tashkent")
+    assert format_wiki_summary({"title": "Toshkent", "extract": "City  in\nUzbekistan."}, "uz").endswith("City in Uzbekistan.")
+
+
+def test_tool_catalogue_lists_every_registered_tool():
+    from vebox.tools import schemas
+
+    names = {s["name"] for s in schemas()}
+    for required in ("get_weather", "currency_rate", "exchange_rate", "prayer_times",
+                     "public_holidays", "air_quality", "wikipedia", "websearch", "time", "math", "units"):
+        assert required in names
+
+
+def test_system_prompt_lists_all_tools_from_registry():
+    from vebox.prompts import build_messages
+
+    system = build_messages([], "hi")[0]["content"]
+    assert "AVAILABLE TOOLS:" in system
+    assert "- get_weather(query)" in system and "- currency_rate(code)" in system
+    assert "- prayer_times(city?, country?)" in system

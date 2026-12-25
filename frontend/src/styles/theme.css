@@ -455,24 +455,26 @@ a:hover {
 
 .msg-tools {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 6px;
   margin-bottom: 8px;
 }
 .tool-call {
+  display: inline-flex;
+  max-width: 100%;
   background: var(--bg-elevated);
   border: 1px solid var(--border-soft);
-  border-radius: var(--radius-md);
-  padding: 8px 12px;
-  font-size: 0.85rem;
+  border-radius: var(--radius-full, 999px);
+  padding: 4px 10px;
+  font-size: 0.8rem;
   color: var(--text-dim);
 }
 .tool-call.running {
-  border-left: 2px solid var(--accent);
+  border-color: var(--accent);
   animation: pulse 1.5s infinite;
 }
 .tool-call.done {
-  border-left: 2px solid #10b981;
+  border-color: rgba(16, 185, 129, 0.45);
 }
 @keyframes pulse {
   0%, 100% { opacity: 1; }
@@ -482,15 +484,17 @@ a:hover {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-bottom: 4px;
+  min-width: 0;
 }
-.tool-args {
-  font-family: var(--font-mono);
-  font-size: 0.8em;
-  color: var(--text);
-  background: rgba(0, 0, 0, 0.1);
-  padding: 4px;
-  border-radius: 4px;
+.tool-name {
+  white-space: nowrap;
+}
+.tool-detail {
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 320px;
 }
 .tool-result-toggle {
   margin-top: 6px;
