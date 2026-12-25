@@ -21,6 +21,12 @@ build/
 
 # Cloudflare
 .wrangler/
+.dev.vars
+.dev.vars.*
+
+# Local file-store data (HF bucket / ./data) — user data, never commit
+data/
+backend/data/
 
 # Logs & coverage
 *.log

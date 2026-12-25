@@ -1,0 +1,36 @@
+# VeboxAI — single Cloudflare Worker that serves the SPA AND proxies the API.
+#
+# Deploy with ONE command from this folder:
+#     npm install
+#     npm run deploy          # = `npm run build` + `wrangler deploy`
+#
+# `wrangler deploy` auto-creates the Worker and serves ./dist (Workers Assets),
+# so no manual Cloudflare dashboard setup is needed. Log in once with
+# `wrangler login` (the account is auto-detected — no account_id required here).
+# The Worker is also previewable on *.workers.dev for free.
+
+name = "vebox-ai-demo"
+main = "./proxy.mjs"
+compatibility_date = "2026-11-01"
+
+# Serve the built React SPA from the Worker itself, with SPA fallback to
+# index.html for client-side routes (e.g. /chat/:id).
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+# Public, non-secret configuration. Secrets (if any) go via `wrangler secret put`.
+[vars]
+# Inference engine origin — the Hugging Face Space (mounts the /data bucket).
+BACKEND_ORIGIN = "https://ahmadjon09-vebox-ai-demo.hf.space"
+# Browser origins allowed to call the API (comma-separated).
+ALLOWED_ORIGINS = "https://ai.vebox.uz,https://vebox.uz"
+# Soft per-IP API budget per minute (friendly rate limit).
+RATE_LIMIT_PER_MIN = "60"
+
+# Preview on *.workers.dev without a custom domain (great for demos).
+workers_dev = true
+
+[observability]
+enabled = true

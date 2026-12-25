@@ -1,4 +1,8 @@
 import { useEffect, useRef } from "react";
+import type { User } from "../lib/api";
+import Markdown from "./Markdown";
+import MessageActions from "./MessageActions";
+import UserAvatar from "./UserAvatar";
 
 export interface ToolCall {
   name: string;
@@ -13,39 +17,115 @@ export interface ChatMessage {
   content: string;
   streaming?: boolean;
   tools?: ToolCall[];
+  /** Server-side id (enables feedback + deletion persistence). */
+  serverId?: string | null;
+  feedback?: "up" | "down" | null;
+  /** Deep-thinking telemetry. */
+  thinkingSince?: number;
+  thoughtSeconds?: number;
+  /** Answer produced with think mode. */
+  deepThought?: boolean;
+  /** Error turn — rendered with a retry affordance. */
+  error?: boolean;
+  ts?: number;
 }
 
-const SUGGESTIONS = [
-  "What's happening in tech news today?",
-  "Explain quantum computing like I'm five",
-  "Convert 25 miles to kilometers and tell me the weather rule of thumb",
-  "Help me draft a friendly birthday message",
+interface Props {
+  messages: ChatMessage[];
+  user: User | null;
+  busy: boolean;
+  speakingId: string | null;
+  onSuggest: (text: string) => void;
+  onFeedback: (msg: ChatMessage, value: "up" | "down" | null) => void;
+  onDelete: (msg: ChatMessage) => void;
+  onRegenerate: () => void;
+  onRetry: (msg: ChatMessage) => void;
+  onSpeak: (msg: ChatMessage) => void;
+}
+
+const SUGGESTIONS: { label: string; text: string }[] = [
+  { label: "Learn", text: "How does compound interest actually work? Show me with real numbers." },
+  { label: "Write", text: "Draft a polite follow-up email after a job interview." },
+  { label: "Plan", text: "Plan a balanced 3-day itinerary for Tashkent." },
+  { label: "Code", text: "Explain the difference between async and threads with a simple example." },
 ];
+
+function greeting(): string {
+  const h = new Date().getHours();
+  if (h < 5) return "Working late";
+  if (h < 12) return "Good morning";
+  if (h < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+function fmtTime(ts?: number): string {
+  if (!ts) return "";
+  try {
+    return new Date(ts * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+function AssistantAvatar() {
+  return (
+    <span className="msg-avatar assistant" aria-hidden="true">
+      <img src="/logo.png" alt="" className="assistant-logo" />
+    </span>
+  );
+}
+
+function ThinkingRow({ deep }: { deep?: boolean }) {
+  return (
+    <div className="thinking-row" role="status">
+      <span className="thinking-dots" aria-hidden="true">
+        <i /> <i /> <i />
+      </span>
+      {deep ? "Thinking deeply — this may take a little longer…" : "Thinking…"}
+    </div>
+  );
+}
 
 export default function MessageList({
   messages,
+  user,
+  busy,
+  speakingId,
   onSuggest,
-}: {
-  messages: ChatMessage[];
-  onSuggest: (text: string) => void;
-}) {
+  onFeedback,
+  onDelete,
+  onRegenerate,
+  onRetry,
+  onSpeak,
+}: Props) {
   const endRef = useRef<HTMLDivElement>(null);
+  const lastLenRef = useRef(0);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    // Auto-scroll on new content, but stay put while reading old messages.
+    const grew = messages.length !== lastLenRef.current;
+    lastLenRef.current = messages.length;
+    if (grew) endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages]);
 
   if (messages.length === 0) {
+    const firstName = user?.name?.split(/\s+/)[0];
     return (
       <div className="welcome">
-        <div className="orb-wrap">
-          <div className="orb idle" aria-hidden="true" />
+        <div className="welcome-mark" aria-hidden="true">
+          <img src="/logo.png" alt="" className="welcome-logo" />
         </div>
-        <h1 className="animate-fade-up">Talk to VeboxAI</h1>
-        <div className="suggestions animate-fade-up delay-1">
+        <h1 className="welcome-title">
+          {firstName ? `${greeting()}, ${firstName}` : "What can I help with?"}
+        </h1>
+        <p className="welcome-sub">
+          Ask in any language — type, or hold the microphone and speak.
+        </p>
+        <div className="suggestions">
           {SUGGESTIONS.map((s) => (
-            <button key={s} className="suggestion" onClick={() => onSuggest(s)}>
-              {s}
+            <button key={s.text} className="suggestion" onClick={() => onSuggest(s.text)}>
+              <span className="suggestion-label">{s.label}</span>
+              <span className="suggestion-text">{s.text}</span>
             </button>
           ))}
         </div>
@@ -53,45 +133,96 @@ export default function MessageList({
     );
   }
 
+  const lastAssistant = [...messages].reverse().find((m) => m.role === "assistant");
+
   return (
     <div className="chat-inner">
-      {messages.map((m) => (
-        <div key={m.id} className={`msg ${m.role} animate-msg`}>
-          <div className={`msg-avatar ${m.role}`}>
-            {m.role === "assistant" ? <img src="/logo.png" alt="VeboxAI" style={{width: "100%", height: "100%", objectFit: "contain", mixBlendMode: "screen"}} /> : "You".slice(0, 1)}
-          </div>
-          <div className="msg-body">
-            <div className="msg-role">{m.role === "assistant" ? "VeboxAI" : "You"}</div>
-            
-            {m.tools && m.tools.length > 0 && (
-              <div className="msg-tools">
-                {m.tools.map((t, idx) => (
-                  <div key={idx} className={`tool-call ${t.status}`}>
-                    <div className="tool-header">
-                      <span className="tool-icon">⚡</span>
-                      <span className="tool-name">
-                        {t.status === "running" ? "Using tool:" : "Used tool:"} <strong>{t.name}</strong>
-                      </span>
-                    </div>
-                    {Object.keys(t.args).length > 0 && (
-                      <div className="tool-args">{JSON.stringify(t.args)}</div>
-                    )}
-                    {t.result && (
-                      <div className="tool-result-toggle" title={t.result}>
-                        ✓ Result received
-                      </div>
-                    )}
-                  </div>
-                ))}
+      {messages.map((m) => {
+        const isUser = m.role === "user";
+        const isLastAssistant = m === lastAssistant;
+        const waiting = m.streaming && !m.content;
+        return (
+          <div key={m.id} className={`msg ${m.role}${m.error ? " error" : ""}`}>
+            {isUser ? (
+              <UserAvatar user={user} size={30} className="msg-avatar user" />
+            ) : (
+              <AssistantAvatar />
+            )}
+            <div className="msg-body">
+              <div className="msg-meta">
+                <span className="msg-role">{isUser ? user?.name || "You" : "VeboxAI"}</span>
+                {m.ts ? <span className="msg-time">{fmtTime(m.ts)}</span> : null}
+                {m.deepThought && m.thoughtSeconds != null && !m.streaming && (
+                  <span className="thought-chip" title="This answer used deep thinking">
+                    <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                      <path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.4 1 2.3h6c0-.9.4-1.8 1-2.3A7 7 0 0 0 12 2Z" />
+                    </svg>
+                    Deep thought · {m.thoughtSeconds.toFixed(1)}s
+                  </span>
+                )}
               </div>
-            )}
-            
-            {m.content && (
-              <div className={`msg-content${m.streaming ? " cursor-blink" : ""}`}>{m.content}</div>
-            )}
+
+              {m.tools && m.tools.length > 0 && (
+                <div className="msg-tools">
+                  {m.tools.map((t, idx) => (
+                    <div key={idx} className={`tool-call ${t.status}`}>
+                      <div className="tool-header">
+                        {t.status === "running" ? (
+                          <span className="spinner" style={{ width: 12, height: 12 }} />
+                        ) : (
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" className="tool-check" aria-hidden="true">
+                            <path d="M20 6 9 17l-5-5" />
+                          </svg>
+                        )}
+                        <span className="tool-name">
+                          {t.status === "running" ? "Running" : "Used"} <strong>{t.name}</strong>
+                        </span>
+                      </div>
+                      {Object.keys(t.args).length > 0 && (
+                        <code className="tool-args">{JSON.stringify(t.args)}</code>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {waiting ? (
+                <ThinkingRow deep={m.deepThought} />
+              ) : isUser ? (
+                <div className="msg-content user-content">{m.content}</div>
+              ) : (
+                <div className={`msg-content${m.streaming ? " streaming" : ""}`}>
+                  <Markdown text={m.content} />
+                </div>
+              )}
+
+              {m.error && !m.streaming && (
+                <button className="retry-btn" onClick={() => onRetry(m)} disabled={busy}>
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                    <path d="M3 12a9 9 0 0 1 15-6.7L21 8M21 3v5h-5" />
+                  </svg>
+                  Try again
+                </button>
+              )}
+
+              {!m.streaming && m.content && (
+                <MessageActions
+                  role={m.role}
+                  content={m.content}
+                  feedback={m.feedback}
+                  canFeedback={!isUser && !!m.serverId}
+                  canRegenerate={!isUser && isLastAssistant && !busy}
+                  speaking={speakingId === m.id}
+                  onFeedback={!isUser ? (v) => onFeedback(m, v) : undefined}
+                  onRegenerate={!isUser && isLastAssistant ? onRegenerate : undefined}
+                  onSpeak={!isUser ? () => onSpeak(m) : undefined}
+                  onDelete={() => onDelete(m)}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
       <div ref={endRef} />
     </div>
   );

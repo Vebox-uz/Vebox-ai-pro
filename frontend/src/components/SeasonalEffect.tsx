@@ -1,103 +1,78 @@
-import { useEffect, useState } from "react";
-import Particles from "@tsparticles/react";
-import { loadSlim } from "@tsparticles/slim";
-import { tsParticles, type ISourceOptions } from "@tsparticles/engine";
+import { useMemo } from "react";
+
+/**
+ * Seasonal ambient effect — pure CSS (the old tsparticles build never
+ * rendered because @tsparticles/react v4 requires an explicit engine init,
+ * and the service worker kept serving the stale bundle on top of that).
+ *
+ * Winter  → snowfall        Spring → drifting petals
+ * Summer  → fireflies       Autumn → falling leaves
+ *
+ * Subtle but actually visible in both themes; honors
+ * prefers-reduced-motion (CSS) and the user's "Seasonal effects" setting.
+ */
+
+export type Season = "winter" | "spring" | "summer" | "autumn";
+
+export function currentSeason(date = new Date()): Season {
+  const m = date.getMonth(); // 0-based
+  if (m === 11 || m <= 1) return "winter";
+  if (m <= 4) return "spring";
+  if (m <= 7) return "summer";
+  return "autumn";
+}
+
+export const SEASON_LABEL: Record<Season, string> = {
+  winter: "Winter — soft snowfall",
+  spring: "Spring — drifting petals",
+  summer: "Summer — evening fireflies",
+  autumn: "Autumn — falling leaves",
+};
+
+const PARTICLE_COUNT = 26;
 
 export default function SeasonalEffect() {
-  const [init, setInit] = useState(false);
-  const [season, setSeason] = useState<"winter" | "spring" | "summer" | "autumn">("winter");
+  const season = currentSeason();
 
-  useEffect(() => {
-    loadSlim(tsParticles).then(() => {
-      setInit(true);
-    });
-
-    const month = new Date().getMonth();
-    // Dec, Jan, Feb = Winter (11, 0, 1)
-    // Mar, Apr, May = Spring (2, 3, 4)
-    // Jun, Jul, Aug = Summer (5, 6, 7)
-    // Sep, Oct, Nov = Autumn (8, 9, 10)
-    if (month === 11 || month <= 1) setSeason("winter");
-    else if (month >= 2 && month <= 4) setSeason("spring");
-    else if (month >= 5 && month <= 7) setSeason("summer");
-    else setSeason("autumn");
-  }, []);
-
-  if (!init) return null;
-
-  const configForSeason = (): ISourceOptions => {
-    switch (season) {
-      case "winter":
-        return {
-          fullScreen: { enable: false },
-          particles: {
-            number: { value: 40 },
-            color: { value: "#ffffff" },
-            opacity: { value: { min: 0.1, max: 0.5 } },
-            size: { value: { min: 1, max: 3 } },
-            move: {
-              enable: true,
-              speed: 1,
-              direction: "bottom",
-              straight: false,
-            },
-          },
+  // Deterministic per-mount layout; no randomness on every render.
+  const particles = useMemo(
+    () =>
+      Array.from({ length: PARTICLE_COUNT }, (_, i) => {
+        const rand = (n: number) => {
+          const x = Math.sin(i * 127.1 + n * 311.7) * 43758.5453;
+          return x - Math.floor(x);
         };
-      case "spring":
         return {
-          fullScreen: { enable: false },
-          particles: {
-            number: { value: 20 },
-            color: { value: ["#ffb7c5", "#ffc0cb", "#ff69b4"] },
-            shape: { type: "circle" },
-            opacity: { value: 0.6 },
-            size: { value: { min: 2, max: 4 } },
-            move: {
-              enable: true,
-              speed: 1.5,
-              direction: "bottom-left",
-              straight: false,
-              outModes: "out",
-            },
-          },
+          left: `${(i / PARTICLE_COUNT) * 100 + rand(1) * 3}%`,
+          delay: `${-rand(2) * 14}s`,
+          duration: `${9 + rand(3) * 9}s`,
+          size: 4 + rand(4) * (season === "winter" ? 5 : 7),
+          drift: rand(5) * 60 - 30,
+          opacity: 0.35 + rand(6) * 0.45,
         };
-      case "autumn":
-        return {
-          fullScreen: { enable: false },
-          particles: {
-            number: { value: 25 },
-            color: { value: ["#e4a835", "#d2691e", "#8b4513"] },
-            shape: { type: "circle" },
-            opacity: { value: 0.7 },
-            size: { value: { min: 2, max: 5 } },
-            move: {
-              enable: true,
-              speed: 2,
-              direction: "bottom",
-              straight: false,
-              outModes: "out",
-            },
-          },
-        };
-      case "summer":
-      default:
-        // subtle dust
-        return {
-          fullScreen: { enable: false },
-          particles: {
-            number: { value: 15 },
-            color: { value: "#ffd700" },
-            opacity: { value: { min: 0.1, max: 0.3 } },
-            size: { value: { min: 1, max: 2 } },
-            move: { enable: true, speed: 0.5, direction: "none", random: true },
-          },
-        };
-    }
-  };
+      }),
+    [season],
+  );
 
   return (
-    <div style={{ position: "absolute", inset: 0, zIndex: 0, pointerEvents: "none", overflow: "hidden" }}>
-      <Particles id="tsparticles" options={configForSeason()} style={{ width: "100%", height: "100%" }} />
+    <div className={`seasonal seasonal-${season}`} aria-hidden="true">
+      {particles.map((p, i) => (
+        <span
+          key={i}
+          className="seasonal-particle"
+          style={
+            {
+              left: p.left,
+              animationDelay: p.delay,
+              animationDuration: p.duration,
+              width: p.size,
+              height: p.size,
+              opacity: p.opacity,
+              ["--drift" as never]: `${p.drift}px`,
+            } as React.CSSProperties
+          }
+        />
+      ))}
     </div>
   );
 }

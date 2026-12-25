@@ -18,8 +18,9 @@ import asyncio
 import json
 import logging
 import time
+import uuid
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 log = logging.getLogger("vebox.db")
 
@@ -39,6 +40,8 @@ class UserRecord:
     github_id: str | None = None
     password_hash: str | None = None
     role: str = "user"
+    #: Avatar file name inside <data_dir>/avatars/ (served at /api/avatars/…).
+    avatar: str | None = None
     created_at: float = field(default_factory=time.time)
 
 
@@ -62,19 +65,33 @@ class Store:
     async def get_user_by_github(self, github_id: str) -> UserRecord | None: ...
     async def get_user(self, user_id: str) -> UserRecord | None: ...
     async def create_user(self, user: UserRecord) -> UserRecord: ...
+    async def update_user(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        avatar: str | None = None,
+        password_hash: str | None = None,
+    ) -> UserRecord | None: ...
+    async def delete_user(self, user_id: str) -> bool: ...
 
     # conversations ----------------------------------------------------
     async def list_conversations(self, user_id: str) -> list[ConversationRecord]: ...
     async def get_conversation(self, conv_id: str) -> ConversationRecord | None: ...
     async def create_conversation(self, user_id: str, title: str) -> ConversationRecord: ...
     async def touch_conversation(self, conv_id: str, title: str | None = None) -> None: ...
+    async def rename_conversation(self, conv_id: str, user_id: str, title: str) -> bool: ...
     async def delete_conversation(self, conv_id: str, user_id: str) -> bool: ...
 
     # messages (batched) ----------------------------------------------
     def enqueue_message(
         self, conv_id: str, user_id: str, role: str, content: str
-    ) -> None: ...
-    async def get_messages(self, conv_id: str, limit: int = 50) -> list[dict[str, str]]: ...
+    ) -> str: ...
+    async def get_messages(self, conv_id: str, limit: int = 50) -> list[dict[str, Any]]: ...
+    async def set_message_feedback(
+        self, message_id: str, user_id: str, value: str | None
+    ) -> bool: ...
+    async def delete_message(self, message_id: str, user_id: str) -> bool: ...
     async def flush(self) -> int: ...
 
     # usage / quotas ---------------------------------------------------
@@ -88,6 +105,11 @@ class Store:
 # ----------------------------------------------------------------------
 @dataclass
 class InMemoryStore(Store):
+    #: Backend label reported by /health + /ready.
+    backend_name: ClassVar[str] = "memory"
+    #: True when data survives a Space restart (postgres / bucket file).
+    persistent: ClassVar[bool] = False
+
     users: dict[str, UserRecord] = field(default_factory=dict)
     conversations: dict[str, ConversationRecord] = field(default_factory=dict)
     messages: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
@@ -107,6 +129,37 @@ class InMemoryStore(Store):
     async def create_user(self, user: UserRecord) -> UserRecord:
         self.users[user.id] = user
         return user
+
+    async def update_user(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        avatar: str | None = None,
+        password_hash: str | None = None,
+    ) -> UserRecord | None:
+        user = self.users.get(user_id)
+        if user is None:
+            return None
+        if display_name is not None:
+            user.display_name = display_name
+        if avatar is not None:
+            user.avatar = avatar or None  # "" removes the avatar
+        if password_hash is not None:
+            user.password_hash = password_hash
+        return user
+
+    async def delete_user(self, user_id: str) -> bool:
+        if user_id not in self.users:
+            return False
+        del self.users[user_id]
+        conv_ids = [cid for cid, c in self.conversations.items() if c.user_id == user_id]
+        for cid in conv_ids:
+            self.conversations.pop(cid, None)
+            self.messages.pop(cid, None)
+        self.usage = [u for u in self.usage if u.get("user_id") != user_id]
+        self._pending = [m for m in self._pending if m["user_id"] != user_id]
+        return True
 
     async def list_conversations(self, user_id: str) -> list[ConversationRecord]:
         convs = [c for c in self.conversations.values() if c.user_id == user_id]
@@ -128,6 +181,14 @@ class InMemoryStore(Store):
             if title:
                 conv.title = title[:80]
 
+    async def rename_conversation(self, conv_id: str, user_id: str, title: str) -> bool:
+        conv = self.conversations.get(conv_id)
+        if conv is None or conv.user_id != user_id:
+            return False
+        conv.title = title[:80] or conv.title
+        conv.updated_at = time.time()
+        return True
+
     async def delete_conversation(self, conv_id: str, user_id: str) -> bool:
         conv = self.conversations.get(conv_id)
         if conv and conv.user_id == user_id:
@@ -136,22 +197,67 @@ class InMemoryStore(Store):
             return True
         return False
 
-    def enqueue_message(self, conv_id: str, user_id: str, role: str, content: str) -> None:
+    def enqueue_message(self, conv_id: str, user_id: str, role: str, content: str) -> str:
+        message_id = f"msg-{uuid.uuid4().hex[:12]}"
         self._pending.append(
             {
+                "id": message_id,
                 "conversation_id": conv_id,
                 "user_id": user_id,
                 "role": role,
                 "content": content[:MAX_MESSAGE_CHARS],
+                "feedback": None,
                 "ts": time.time(),
             }
         )
+        return message_id
 
-    async def get_messages(self, conv_id: str, limit: int = 50) -> list[dict[str, str]]:
+    def _find_message(self, message_id: str) -> tuple[str | None, dict[str, Any] | None]:
+        for cid, rows in self.messages.items():
+            for m in rows:
+                if m.get("id") == message_id:
+                    return cid, m
+        for m in self._pending:
+            if m.get("id") == message_id:
+                return m["conversation_id"], m
+        return None, None
+
+    async def set_message_feedback(
+        self, message_id: str, user_id: str, value: str | None
+    ) -> bool:
+        _, msg = self._find_message(message_id)
+        if msg is None or msg.get("user_id") != user_id:
+            return False
+        msg["feedback"] = value
+        return True
+
+    async def delete_message(self, message_id: str, user_id: str) -> bool:
+        cid, msg = self._find_message(message_id)
+        if msg is None or msg.get("user_id") != user_id:
+            return False
+        if msg in self._pending:
+            self._pending.remove(msg)
+            return True
+        rows = self.messages.get(cid or "", [])
+        if msg in rows:
+            rows.remove(msg)
+            return True
+        return False
+
+    async def get_messages(self, conv_id: str, limit: int = 50) -> list[dict[str, Any]]:
         # Include not-yet-flushed pending messages for instant continuity.
         rows = list(self.messages.get(conv_id, []))
         rows.extend(m for m in self._pending if m["conversation_id"] == conv_id)
-        return [{"role": m["role"], "content": m["content"]} for m in rows[-limit:]]
+        return [
+            {
+                "id": m.get("id"),
+                "role": m["role"],
+                "content": m["content"],
+                "feedback": m.get("feedback"),
+                "ts": m.get("ts"),
+            }
+            for m in rows[-limit:]
+        ]
 
     async def flush(self) -> int:
         if not self._pending:
@@ -192,6 +298,9 @@ class InMemoryStore(Store):
 # ----------------------------------------------------------------------
 class PostgresStore(Store):
     """asyncpg-backed store with lazy connect (scale-to-zero tolerant) and batching."""
+
+    backend_name: ClassVar[str] = "postgres"
+    persistent: ClassVar[bool] = True
 
     def __init__(self, dsn: str) -> None:
         self.dsn = dsn
@@ -238,16 +347,62 @@ class PostgresStore(Store):
         return _row_to_user(rows[0]) if rows else None
 
     async def create_user(self, user: UserRecord) -> UserRecord:
-        await self._execute(
-            """
-            INSERT INTO users (id, email, display_name, github_id, password_hash, role, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7))
-            ON CONFLICT (id) DO NOTHING
-            """,
-            user.id, user.email, user.display_name, user.github_id,
-            user.password_hash, user.role, user.created_at,
-        )
+        try:
+            await self._execute(
+                """
+                INSERT INTO users (id, email, display_name, github_id, password_hash, role, avatar, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, to_timestamp($8))
+                ON CONFLICT (id) DO NOTHING
+                """,
+                user.id, user.email, user.display_name, user.github_id,
+                user.password_hash, user.role, user.avatar, user.created_at,
+            )
+        except Exception as exc:  # noqa: BLE001 — pre-migration schema (no avatar column)
+            log.info("create_user with avatar failed, retrying without: %s", exc)
+            await self._execute(
+                """
+                INSERT INTO users (id, email, display_name, github_id, password_hash, role, created_at)
+                VALUES ($1, $2, $3, $4, $5, $6, to_timestamp($7))
+                ON CONFLICT (id) DO NOTHING
+                """,
+                user.id, user.email, user.display_name, user.github_id,
+                user.password_hash, user.role, user.created_at,
+            )
         return user
+
+    async def update_user(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        avatar: str | None = None,
+        password_hash: str | None = None,
+    ) -> UserRecord | None:
+        sets: list[str] = []
+        args: list[Any] = []
+        if display_name is not None:
+            args.append(display_name)
+            sets.append(f"display_name = ${len(args)}")
+        if avatar is not None:
+            args.append(avatar or None)
+            sets.append(f"avatar = ${len(args)}")
+        if password_hash is not None:
+            args.append(password_hash)
+            sets.append(f"password_hash = ${len(args)}")
+        if sets:
+            args.append(user_id)
+            try:
+                await self._execute(
+                    f"UPDATE users SET {', '.join(sets)} WHERE id = ${len(args)}", *args
+                )
+            except Exception as exc:  # noqa: BLE001 — pre-migration schema
+                log.info("update_user failed (avatar column missing?): %s", exc)
+                return None
+        return await self.get_user(user_id)
+
+    async def delete_user(self, user_id: str) -> bool:
+        status = await self._execute("DELETE FROM users WHERE id = $1", user_id)
+        return status.endswith("1")
 
     async def list_conversations(self, user_id: str) -> list[ConversationRecord]:
         rows = await self._fetch(
@@ -295,6 +450,13 @@ class PostgresStore(Store):
                 "UPDATE conversations SET updated_at = now() WHERE id = $1", conv_id
             )
 
+    async def rename_conversation(self, conv_id: str, user_id: str, title: str) -> bool:
+        status = await self._execute(
+            "UPDATE conversations SET title = $3, updated_at = now() WHERE id = $1 AND user_id = $2",
+            conv_id, user_id, title[:80],
+        )
+        return status.endswith("1")
+
     async def delete_conversation(self, conv_id: str, user_id: str) -> bool:
         status = await self._execute(
             "DELETE FROM conversations WHERE id = $1 AND user_id = $2",
@@ -305,16 +467,51 @@ class PostgresStore(Store):
     # ------------------------------------------------------------------
     # Batched message writes
     # ------------------------------------------------------------------
-    def enqueue_message(self, conv_id: str, user_id: str, role: str, content: str) -> None:
+    def enqueue_message(self, conv_id: str, user_id: str, role: str, content: str) -> str:
+        message_id = f"msg-{uuid.uuid4().hex[:12]}"
         self._pending.append(
             {
+                "id": message_id,
                 "conversation_id": conv_id,
                 "user_id": user_id,
                 "role": role,
                 "content": content[:MAX_MESSAGE_CHARS],
+                "feedback": None,
                 "ts": time.time(),
             }
         )
+        return message_id
+
+    async def set_message_feedback(
+        self, message_id: str, user_id: str, value: str | None
+    ) -> bool:
+        for m in self._pending:
+            if m.get("id") == message_id and m.get("user_id") == user_id:
+                m["feedback"] = value
+                return True
+        try:
+            status = await self._execute(
+                "UPDATE messages SET feedback = $3 WHERE mid = $1 AND user_id = $2",
+                message_id, user_id, value,
+            )
+            return status.endswith("1")
+        except Exception as exc:  # noqa: BLE001 — pre-migration schema
+            log.info("set_message_feedback failed: %s", exc)
+            return False
+
+    async def delete_message(self, message_id: str, user_id: str) -> bool:
+        for m in list(self._pending):
+            if m.get("id") == message_id and m.get("user_id") == user_id:
+                self._pending.remove(m)
+                return True
+        try:
+            status = await self._execute(
+                "DELETE FROM messages WHERE mid = $1 AND user_id = $2", message_id, user_id
+            )
+            return status.endswith("1")
+        except Exception as exc:  # noqa: BLE001 — pre-migration schema
+            log.info("delete_message failed: %s", exc)
+            return False
 
     async def flush(self) -> int:
         async with self._lock:
@@ -328,11 +525,12 @@ class PostgresStore(Store):
                 async with conn.transaction():
                     await conn.executemany(
                         """
-                        INSERT INTO messages (conversation_id, user_id, role, content, created_at)
-                        VALUES ($1, $2, $3, $4, to_timestamp($5))
+                        INSERT INTO messages (conversation_id, user_id, role, content, created_at, mid, feedback)
+                        VALUES ($1, $2, $3, $4, to_timestamp($5), $6, $7)
                         """,
                         [
-                            (m["conversation_id"], m["user_id"], m["role"], m["content"], m["ts"])
+                            (m["conversation_id"], m["user_id"], m["role"], m["content"], m["ts"],
+                             m.get("id"), m.get("feedback"))
                             for m in batch
                         ],
                     )
@@ -352,24 +550,52 @@ class PostgresStore(Store):
                 self._pending[:0] = batch
             return 0
 
-    async def get_messages(self, conv_id: str, limit: int = 50) -> list[dict[str, str]]:
+    async def get_messages(self, conv_id: str, limit: int = 50) -> list[dict[str, Any]]:
         # Pending (unflushed) rows first for instant continuity.
         pending = [
-            {"role": m["role"], "content": m["content"]}
+            {
+                "id": m.get("id"),
+                "role": m["role"],
+                "content": m["content"],
+                "feedback": m.get("feedback"),
+                "ts": m.get("ts"),
+            }
             for m in self._pending
             if m["conversation_id"] == conv_id
         ]
-        rows = await self._fetch(
-            """
-            SELECT role, content FROM (
-                SELECT role, content, created_at FROM messages
-                WHERE conversation_id = $1
-                ORDER BY created_at DESC LIMIT $2
-            ) t ORDER BY created_at ASC
-            """,
-            conv_id, limit,
-        )
-        stored = [{"role": r["role"], "content": r["content"]} for r in rows]
+        try:
+            rows = await self._fetch(
+                """
+                SELECT role, content, mid, feedback, EXTRACT(EPOCH FROM created_at) AS ts FROM (
+                    SELECT role, content, mid, feedback, created_at FROM messages
+                    WHERE conversation_id = $1
+                    ORDER BY created_at DESC LIMIT $2
+                ) t ORDER BY created_at ASC
+                """,
+                conv_id, limit,
+            )
+        except Exception:  # noqa: BLE001 — pre-migration schema (no mid/feedback columns)
+            rows = await self._fetch(
+                """
+                SELECT role, content, NULL AS mid, NULL AS feedback,
+                       EXTRACT(EPOCH FROM created_at) AS ts FROM (
+                    SELECT role, content, created_at FROM messages
+                    WHERE conversation_id = $1
+                    ORDER BY created_at DESC LIMIT $2
+                ) t ORDER BY created_at ASC
+                """,
+                conv_id, limit,
+            )
+        stored = [
+            {
+                "id": r["mid"],
+                "role": r["role"],
+                "content": r["content"],
+                "feedback": r["feedback"],
+                "ts": float(r["ts"]) if r["ts"] is not None else None,
+            }
+            for r in rows
+        ]
         merged = stored + pending
         return merged[-limit:]
 
@@ -404,6 +630,7 @@ class PostgresStore(Store):
 
 
 def _row_to_user(row: Any) -> UserRecord:
+    keys = row.keys() if hasattr(row, "keys") else ()
     return UserRecord(
         id=row["id"],
         email=row["email"],
@@ -411,6 +638,7 @@ def _row_to_user(row: Any) -> UserRecord:
         github_id=row["github_id"],
         password_hash=row["password_hash"],
         role=row["role"] or "user",
+        avatar=(row["avatar"] if "avatar" in keys else None),
         created_at=row["created_at"].timestamp(),
     )
 
@@ -453,8 +681,182 @@ class BatchWriter:
         await self.store.flush()
 
 
-def make_store(database_url: str) -> Store:
-    """Pick the store implementation from the environment."""
+# ----------------------------------------------------------------------
+# File-backed store on the HF Storage Bucket mount (/data)
+# ----------------------------------------------------------------------
+class FileStore(InMemoryStore):
+    """In-memory store persisted to a JSON snapshot inside ``data_dir``.
+
+    On HF Spaces ``data_dir`` is the Storage Bucket mount (``/data``), so
+    users / conversations / messages survive restarts, sleep and rebuilds —
+    unlike the plain in-memory store. Locally it is just ``./data``.
+
+    Writes are debounced through the same :class:`BatchWriter` flush loop as
+    Postgres (every 5 s) plus an immediate persist on user creation, and every
+    persist is atomic (tmp + fsync + rename, see :mod:`vebox.storage`), so a
+    crash mid-write never corrupts the snapshot. A single Space runs a single
+    engine process, so a process-local lock is sufficient here.
+    """
+
+    backend_name: ClassVar[str] = "file"
+    persistent: ClassVar[bool] = True
+
+    def __init__(self, data_dir: Any, filename: str = "vebox-data.json") -> None:
+        from pathlib import Path  # noqa: PLC0415
+
+        from vebox.storage import atomic_write_json, read_json  # noqa: PLC0415
+
+        self._atomic_write_json = atomic_write_json
+        self.data_dir = Path(data_dir)
+        self.filename = filename
+        self.file_path = self.data_dir / filename
+        self._dirty = False
+        super().__init__()
+        self._restore(read_json(self.file_path))
+
+    # -- snapshot ------------------------------------------------------
+    def _snapshot(self) -> dict[str, Any]:
+        return {
+            "version": 1,
+            "users": [
+                {
+                    "id": u.id, "email": u.email, "display_name": u.display_name,
+                    "github_id": u.github_id, "password_hash": u.password_hash,
+                    "role": u.role, "avatar": u.avatar, "created_at": u.created_at,
+                }
+                for u in self.users.values()
+            ],
+            "conversations": [
+                {
+                    "id": c.id, "user_id": c.user_id, "title": c.title,
+                    "created_at": c.created_at, "updated_at": c.updated_at,
+                }
+                for c in self.conversations.values()
+            ],
+            "messages": self.messages,
+            "usage": self.usage,
+            "seq": self._seq,
+        }
+
+    def _restore(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        for u in data.get("users", []):
+            try:
+                self.users[u["id"]] = UserRecord(**u)
+            except (KeyError, TypeError):
+                continue
+        for c in data.get("conversations", []):
+            try:
+                self.conversations[c["id"]] = ConversationRecord(**c)
+            except (KeyError, TypeError):
+                continue
+        if isinstance(data.get("messages"), dict):
+            self.messages = data["messages"]
+        if isinstance(data.get("usage"), list):
+            self.usage = data["usage"]
+        self._seq = int(data.get("seq") or 0)
+
+    def _persist(self) -> bool:
+        """Atomically write the snapshot; never raise into the request path."""
+        try:
+            self._atomic_write_json(self.file_path, self._snapshot())
+            self._dirty = False
+            return True
+        except OSError as exc:
+            log.warning("file store persist failed (will retry): %s", exc)
+            return False
+
+    # -- mutators mark the snapshot dirty ------------------------------
+    async def create_user(self, user: UserRecord) -> UserRecord:
+        await super().create_user(user)
+        self._dirty = True
+        self._persist()  # accounts are critical — persist immediately
+        return user
+
+    async def update_user(
+        self,
+        user_id: str,
+        *,
+        display_name: str | None = None,
+        avatar: str | None = None,
+        password_hash: str | None = None,
+    ) -> UserRecord | None:
+        user = await super().update_user(
+            user_id, display_name=display_name, avatar=avatar, password_hash=password_hash
+        )
+        if user is not None:
+            self._dirty = True
+            self._persist()  # account changes are critical — persist immediately
+        return user
+
+    async def delete_user(self, user_id: str) -> bool:
+        deleted = await super().delete_user(user_id)
+        if deleted:
+            self._dirty = True
+            self._persist()  # deletions are critical — persist immediately
+        return deleted
+
+    async def create_conversation(self, user_id: str, title: str) -> ConversationRecord:
+        conv = await super().create_conversation(user_id, title)
+        self._dirty = True
+        return conv
+
+    async def touch_conversation(self, conv_id: str, title: str | None = None) -> None:
+        await super().touch_conversation(conv_id, title)
+        self._dirty = True
+
+    async def delete_conversation(self, conv_id: str, user_id: str) -> bool:
+        deleted = await super().delete_conversation(conv_id, user_id)
+        if deleted:
+            self._dirty = True
+        return deleted
+
+    async def rename_conversation(self, conv_id: str, user_id: str, title: str) -> bool:
+        renamed = await super().rename_conversation(conv_id, user_id, title)
+        if renamed:
+            self._dirty = True
+        return renamed
+
+    async def set_message_feedback(
+        self, message_id: str, user_id: str, value: str | None
+    ) -> bool:
+        ok = await super().set_message_feedback(message_id, user_id, value)
+        if ok:
+            self._dirty = True
+            self._persist()  # explicit user action — persist immediately
+        return ok
+
+    async def delete_message(self, message_id: str, user_id: str) -> bool:
+        ok = await super().delete_message(message_id, user_id)
+        if ok:
+            self._dirty = True
+            self._persist()
+        return ok
+
+    async def record_usage(self, user_id: str, provider: str, tokens_in: int, tokens_out: int) -> None:
+        await super().record_usage(user_id, provider, tokens_in, tokens_out)
+        self._dirty = True
+
+    async def flush(self) -> int:
+        flushed = await super().flush()
+        if flushed or self._dirty:
+            self._persist()
+        return flushed
+
+    async def close(self) -> None:
+        await self.flush()
+        self._persist()
+
+
+def make_store(database_url: str, data_dir: Any = None) -> Store:
+    """Pick the store implementation from the environment.
+
+    Priority: Neon Postgres (``DATABASE_URL``) → HF Storage Bucket file
+    store (``data_dir``, i.e. ``/data`` on Spaces) → in-memory (dev/tests).
+    The file store is only used when ``data_dir`` is explicitly given *and*
+    writable, so unit tests calling ``make_store(url)`` stay hermetic.
+    """
     if database_url:
         if database_url.startswith("postgres"):
             return PostgresStore(database_url)
@@ -467,4 +869,12 @@ def make_store(database_url: str) -> Store:
             return store
         except (json.JSONDecodeError, TypeError, KeyError):
             pass
+    if data_dir:
+        from vebox.storage import is_writable, resolve_data_dir  # noqa: PLC0415
+
+        resolved = resolve_data_dir(str(data_dir))
+        if is_writable(resolved):
+            log.info("file store on %s (HF bucket mount: %s)", resolved, resolved.as_posix() == "/data")
+            return FileStore(resolved)
+        log.warning("data dir %s not writable — falling back to in-memory store", resolved)
     return InMemoryStore()

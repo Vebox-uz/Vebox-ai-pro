@@ -66,8 +66,10 @@ export default function AdminPage() {
     }
   }, [token]);
 
-  // Poll every 10 s — DIRECT to the engine origin, never through the Worker,
-  // so dashboard polling consumes zero edge request quota.
+  // Poll every 10 s. The admin console is same-origin by default: the Worker
+  // (prod) / Vite (dev) forwards /admin/* to the engine, so nothing needs to be
+  // configured at build time. Set VITE_ADMIN_BACKEND_URL to hit the engine
+  // origin directly instead and skip the edge entirely.
   useEffect(() => {
     if (!token || !user || user.role !== "admin") return;
     void load();

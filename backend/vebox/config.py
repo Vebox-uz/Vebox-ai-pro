@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 
 def split_keys(raw: str | None) -> tuple[str, ...]:
@@ -75,6 +76,14 @@ class Settings:
     # --- Database -------------------------------------------------------
     database_url: str = ""
 
+    # --- Persistent storage (HF Storage Bucket mount) -------------------
+    # Directory for the file-backed store when DATABASE_URL is unset.
+    # Resolved by load_settings(): DATA_DIR/STORAGE_DIR env > "/data" (HF
+    # bucket mount, when present) > "data" (local dev). See vebox.storage.
+    data_dir: str = ""
+    # Informational only (bucket name from the Space settings screenshot).
+    storage_bucket: str = ""
+
     # --- Auth -----------------------------------------------------------
     jwt_secret: str = ""
     jwt_ttl_seconds: int = 7 * 24 * 3600
@@ -88,6 +97,10 @@ class Settings:
     user_daily_message_limit: int = 200
     rate_limit_capacity: float = 20.0
     rate_limit_refill_per_sec: float = 0.5
+    #: Max simultaneously generated answers before the engine politely sheds
+    #: load with a 503 ("many users are chatting right now") instead of
+    #: queueing forever.
+    max_concurrent_chats: int = 24
 
     # --- RAM budgets ----------------------------------------------------
     cache_max_entries: int = 512
@@ -113,6 +126,16 @@ class Settings:
         return tuple(origins)
 
 
+def _resolve_data_dir(e: dict[str, str]) -> str:
+    """DATA_DIR/STORAGE_DIR env > HF bucket mount /data > local ./data."""
+    raw = e.get("DATA_DIR") or e.get("STORAGE_DIR")
+    if raw:
+        return raw
+    if Path("/data").exists():
+        return "/data"
+    return "data"
+
+
 def load_settings(env: dict[str, str] | None = None) -> Settings:
     """Build :class:`Settings` from ``env`` (defaults to ``os.environ``)."""
     e = env if env is not None else os.environ
@@ -127,6 +150,8 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         openrouter_models=_split_list(e.get("OPENROUTER_MODELS"), Settings().openrouter_models),
         groq_stt_models=_split_list(e.get("GROQ_STT_MODELS"), Settings().groq_stt_models),
         database_url=e.get("DATABASE_URL", ""),
+        data_dir=_resolve_data_dir(e),
+        storage_bucket=e.get("STORAGE_BUCKET", "") or e.get("HF_BUCKET_NAME", ""),
         jwt_secret=e.get("JWT_SECRET", ""),
         github_client_id=e.get("GITHUB_CLIENT_ID", ""),
         github_client_secret=e.get("GITHUB_CLIENT_SECRET", ""),
@@ -134,6 +159,7 @@ def load_settings(env: dict[str, str] | None = None) -> Settings:
         user_daily_message_limit=int(e.get("USER_DAILY_MESSAGE_LIMIT", "200")),
         rate_limit_capacity=float(e.get("RATE_LIMIT_CAPACITY", "20")),
         rate_limit_refill_per_sec=float(e.get("RATE_LIMIT_REFILL_PER_SEC", "0.5")),
+        max_concurrent_chats=int(e.get("MAX_CONCURRENT_CHATS", "24")),
         cache_max_entries=int(e.get("CACHE_MAX_ENTRIES", "512")),
         cache_ttl_seconds=int(e.get("CACHE_TTL_SECONDS", "600")),
         memory_max_users=int(e.get("MEMORY_MAX_USERS", "500")),

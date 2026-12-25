@@ -96,8 +96,10 @@ independently deployable parts plus a shared database. Everything is written in 
 │   ├── wrangler.toml
 │   ├── package.json / tsconfig.json
 │   └── README.md
-├── frontend/                     # Cloudflare Pages (React + Vite + TS + PWA)
+├── frontend/                     # React + Vite + TS + PWA, deployed as ONE Cloudflare Worker (assets = page)
 │   ├── index.html / vite.config.ts / tsconfig.json / package.json
+│   ├── wrangler.toml            # ONE Worker: serves ./dist (page) + proxies API
+│   ├── proxy.mjs                # edge proxy → https://ahmadjon09-vebox-ai-demo.hf.space
 │   ├── public/                   # manifest, service worker, icons, og image
 │   └── src/
 │       ├── main.tsx / App.tsx
@@ -112,9 +114,8 @@ independently deployable parts plus a shared database. Everything is written in 
 └── .github/
     ├── workflows/
     │   ├── ci.yml                # lint + typecheck + tests for all three targets
-    │   ├── deploy-hf.yml         # hub-sync backend/ → HF Space + health check
-    │   ├── deploy-worker.yml     # wrangler deploy
-    │   └── deploy-frontend.yml   # wrangler pages deploy
+    │   └── deploy-hf.yml         # hub-sync backend/ → HF Space + health check
+    │                             # (client/worker deploy is manual: cd frontend && npm run deploy)
     ├── ISSUE_TEMPLATE/           # bug report + feature request (English)
     └── PULL_REQUEST_TEMPLATE.md
 ```
@@ -123,9 +124,9 @@ independently deployable parts plus a shared database. Everything is written in 
 
 1. **CORS lock:** only `https://ai.vebox.uz` (plus explicitly enabled local dev origins)
    may call the engine or the Worker.
-2. **Worker stays thin:** chat + auth + STT/TTS ride the Worker; **admin telemetry never
-   does** — the admin page talks directly to the engine URL, preserving the
-   100k-requests/day Worker budget.
+2. **Worker stays thin:** the single frontend Worker serves the SPA and proxies
+   chat + auth + STT/TTS + admin telemetry to the engine (all same-origin; no
+   build-time URLs needed). Rate limiting stays at the engine.
 3. **No secrets in code:** keys live only in GitHub Secrets / HF Space secrets / Cloudflare
    secrets / `.env` (git-ignored). `.env.example` documents names only.
 4. **Identity lock:** user-facing text identifies the assistant only as **VeboxAI,

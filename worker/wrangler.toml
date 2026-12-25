@@ -1,5 +1,11 @@
-# VeboxAI edge proxy (Cloudflare Worker)
-# Thin WS/API router only — admin traffic must never pass through here.
+# VeboxAI edge proxy (Cloudflare Worker) — LEGACY standalone deployment.
+#
+# The recommended, zero-setup deployment is the unified Worker in
+# `frontend/wrangler.toml` (+ `frontend/proxy.mjs`): one `npm run deploy`
+# creates the Worker, serves the SPA (the "page") and proxies the engine.
+# This folder is kept only for CI typecheck/tests and for the case where a
+# separate API-only Worker is ever wanted. Deploy manually:
+#     cd worker && npx wrangler deploy
 
 name = "vebox-ai-proxy"
 main = "src/index.ts"
@@ -8,7 +14,7 @@ compatibility_date = "2026-11-01"
 # --- Variables (override per environment with `wrangler var put`) ----------
 [vars]
 # Inference engine origin (Hugging Face Space, Docker host, or VPS).
-BACKEND_ORIGIN = "https://YOUR-SPACE-USERNAME-vebox-ai.hf.space"
+BACKEND_ORIGIN = "https://ahmadjon09-vebox-ai-demo.hf.space"
 # Strict CORS allowlist (comma separated).
 ALLOWED_ORIGINS = "https://ai.vebox.uz,https://vebox.uz"
 # Friendly per-IP soft limit.

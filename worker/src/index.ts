@@ -25,7 +25,7 @@ import {
 } from "./lib";
 
 export interface Env {
-  /** Engine origin, e.g. https://your-space.hf.space (no trailing slash). */
+  /** Engine origin, e.g. https://ahmadjon09-vebox-ai-demo.hf.space (no trailing slash). */
   BACKEND_ORIGIN: string;
   /** Comma-separated allowlist; defaults to ai.vebox.uz + vebox.uz. */
   ALLOWED_ORIGINS?: string;

@@ -10,12 +10,16 @@ interface AuthState {
   signUp: (email: string, password: string, name: string) => Promise<void>;
   completeGithub: (code: string) => Promise<void>;
   signOut: () => void;
+  /** Re-fetch /api/me (e.g. after profile changes elsewhere). */
+  refresh: () => Promise<void>;
+  /** Replace the cached user after a profile/avatar update. */
+  setUser: (user: User) => void;
 }
 
 const AuthContext = createContext<AuthState | null>(null);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUserState] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -26,7 +30,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     me()
       .then((u) => {
-        if (alive) setUser(u);
+        if (alive) setUserState(u);
       })
       .catch(() => setToken(null))
       .finally(() => {
@@ -40,29 +44,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(async (email: string, password: string) => {
     const { token, user: u } = await apiLogin(email, password);
     setToken(token);
-    setUser(u);
+    setUserState(u);
   }, []);
 
   const signUp = useCallback(async (email: string, password: string, name: string) => {
     const { token, user: u } = await apiRegister(email, password, name);
     setToken(token);
-    setUser(u);
+    setUserState(u);
   }, []);
 
   const completeGithub = useCallback(async (code: string) => {
     const { token, user: u } = await githubExchange(code);
     setToken(token);
-    setUser(u);
+    setUserState(u);
   }, []);
 
   const signOut = useCallback(() => {
     setToken(null);
-    setUser(null);
+    setUserState(null);
   }, []);
 
+  const refresh = useCallback(async () => {
+    if (!getToken()) return;
+    try {
+      setUserState(await me());
+    } catch {
+      setToken(null);
+      setUserState(null);
+    }
+  }, []);
+
+  const setUser = useCallback((u: User) => setUserState(u), []);
+
   const value = useMemo(
-    () => ({ user, loading, signIn, signUp, completeGithub, signOut }),
-    [user, loading, signIn, signUp, completeGithub, signOut],
+    () => ({ user, loading, signIn, signUp, completeGithub, signOut, refresh, setUser }),
+    [user, loading, signIn, signUp, completeGithub, signOut, refresh, setUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

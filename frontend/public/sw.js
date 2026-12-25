@@ -3,7 +3,7 @@
  * API/WebSocket traffic is never cached (auth headers + live data).
  */
 
-const VERSION = "vebox-v1";
+const VERSION = "vebox-v2";
 const STATIC_CACHE = `${VERSION}-static`;
 const PRECACHE = ["/", "/manifest.webmanifest", "/favicon.svg", "/icon-192.png"];
 

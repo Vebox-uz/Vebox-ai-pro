@@ -47,6 +47,10 @@ class Telemetry:
     )  # hit / miss
     rate_limit_events: int = 0
     quota_rejections: int = 0
+    #: Requests politely rejected because the engine was at max concurrency.
+    load_shed_events: int = 0
+    #: Chat generations currently in flight (concurrency gauge).
+    inflight_chats: int = 0
     latencies_ms: deque[float] = field(default_factory=lambda: deque(maxlen=MAX_LATENCY_SAMPLES))
     recent_events: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=MAX_EVENT_LOG))
 
@@ -121,6 +125,8 @@ class Telemetry:
             },
             "rate_limit_events": self.rate_limit_events,
             "quota_rejections": self.quota_rejections,
+            "load_shed_events": self.load_shed_events,
+            "inflight_chats": self.inflight_chats,
             "latency_ms": {
                 "samples": len(lat),
                 "p50": round(p50, 1),
