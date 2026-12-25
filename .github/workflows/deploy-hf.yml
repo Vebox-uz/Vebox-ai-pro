@@ -24,6 +24,9 @@ jobs:
       # Mirror only backend/ into the Space (official action, uses the hf CLI;
       # excludes .github/ automatically). HF_TOKEN = write-scoped HF token.
       - uses: huggingface/hub-sync@v0.4.0
+        if: env.HF_TOKEN != ''
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         with:
           github_repo_id: ${{ github.repository }}
           huggingface_repo_id: ${{ vars.HF_SPACE }}
@@ -32,6 +35,7 @@ jobs:
           space_sdk: gradio
 
       - name: Wait for rebuild, then verify /health and /ready
+        if: env.HF_SPACE != ''
         env:
           HF_SPACE: ${{ vars.HF_SPACE }}
         run: |
