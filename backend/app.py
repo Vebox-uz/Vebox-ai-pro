@@ -375,12 +375,24 @@ async def _chat_stream(user: UserRecord, text: str, conv_id: str | None, speak: 
 
     full_parts: list[str] = []
     try:
-        async for item in agent.stream(messages, semantic_key=semantic_key):
-            if isinstance(item, dict):
-                yield _sse(item["type"], item)
-            else:
-                full_parts.append(item)
-                yield _sse("delta", {"text": item})
+        # Check if we should run the demo script (when no keys are configured)
+        has_keys = any(len(p.pool.keys) > 0 for p in router.providers)
+        
+        if not has_keys:
+            from demo_agent import demo_stream
+            async for item in demo_stream():
+                if isinstance(item, dict):
+                    yield _sse(item["type"], item)
+                else:
+                    full_parts.append(item)
+                    yield _sse("delta", {"text": item})
+        else:
+            async for item in agent.stream(messages, semantic_key=semantic_key):
+                if isinstance(item, dict):
+                    yield _sse(item["type"], item)
+                else:
+                    full_parts.append(item)
+                    yield _sse("delta", {"text": item})
     except Exception:  # noqa: BLE001 — never leak internals
         log.exception("chat stream failed")
         yield _sse("error", {"message": "I hit a snag — please try again."})
@@ -556,12 +568,24 @@ async def _ws_chat(ws: WebSocket, user: UserRecord, msg: dict[str, Any]) -> None
     full_parts: list[str] = []
 
     try:
-        async for item in agent.stream(messages, semantic_key=semantic_key):
-            if isinstance(item, dict):
-                await ws.send_text(json.dumps(item))
-            else:
-                full_parts.append(item)
-                await ws.send_text(json.dumps({"type": "delta", "text": item}))
+        # Check if we should run the demo script (when no keys are configured)
+        has_keys = any(len(p.pool.keys) > 0 for p in router.providers)
+        
+        if not has_keys:
+            from demo_agent import demo_stream
+            async for item in demo_stream():
+                if isinstance(item, dict):
+                    await ws.send_text(json.dumps(item))
+                else:
+                    full_parts.append(item)
+                    await ws.send_text(json.dumps({"type": "delta", "text": item}))
+        else:
+            async for item in agent.stream(messages, semantic_key=semantic_key):
+                if isinstance(item, dict):
+                    await ws.send_text(json.dumps(item))
+                else:
+                    full_parts.append(item)
+                    await ws.send_text(json.dumps({"type": "delta", "text": item}))
     except Exception:  # noqa: BLE001
         log.exception("ws chat failed")
         await ws.send_text(
